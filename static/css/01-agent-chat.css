@@ -3062,15 +3062,10 @@ body.bg-pattern-ascii-fireflies {
       #character-indicator-name { display: none; }
     }
 
-    /* Document indicator — hidden by default, shown when docs exist */
-    #doc-indicator-btn { display: none !important; }
-    #doc-indicator-btn.visible { display: inline-flex !important; }
-    /* On mobile, the minimized-dock chip replaces this indicator — keep
-       it hidden regardless of `.visible`. */
-    @media (max-width: 768px) {
-      #doc-indicator-btn,
-      #doc-indicator-btn.visible { display: none !important; }
-    }
+    /* Document indicator — hidden by default, shown when docs exist (desktop and mobile).
+       Avoid !important so inline display:none from the can_use_documents privilege gate wins. */
+    #doc-indicator-btn { display: none; }
+    #doc-indicator-btn.visible { display: inline-flex; }
     .doc-indicator-active {
       color: var(--accent, var(--accent-primary, var(--red))) !important;
       opacity: 1 !important;
