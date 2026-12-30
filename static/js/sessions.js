@@ -2606,13 +2606,17 @@ export function createDirectChat(url, modelId, endpointId, opts = {}) {
   }
 
   // Don't hit the API — just store the model info and prepare the UI
+  const preservePendingWorkspace = !currentSessionId && (
+    opts.preservePendingWorkspace === true
+    || (opts.preservePendingWorkspace !== false && incomingSource === 'default')
+  );
   _pendingChat = { url, modelId, endpointId, source: incomingSource };
   _pendingMaterializePromise = null;
   _skipAutoSelect = true;
   _suppressNextSessionLoading = true;
   currentSessionId = null;
   window.dispatchEvent(new CustomEvent('odysseus:session-changed', {
-    detail: { sessionId: null },
+    detail: { sessionId: null, preservePendingWorkspace },
   }));
   try { window.__odysseusLastSelectedSessionId = ''; } catch (_) {}
   Storage.remove('lastSessionId');
@@ -2685,6 +2689,10 @@ export async function materializePendingSession() {
     }
     if (pending.endpointId) {
       fd.append('endpoint_id', pending.endpointId);
+    }
+    const pendingWorkspace = window.workspaceModule?.getWorkspace?.('') || '';
+    if (pendingWorkspace) {
+      fd.append('cwd', pendingWorkspace);
     }
 
     let res;

@@ -1,4 +1,5 @@
 import { effectiveTemperature, temperatureHint } from './sessionTemperature.js';
+import { getWorkspace } from './workspace.js';
 // static/js/chat.js
 
 /**
@@ -2420,7 +2421,7 @@ import { invalidateSettings } from './appConfig.js';
         }
         if (dc.endpoint_url && dc.model) {
           _sendPerf.mark('direct_chat_create_begin');
-          await sessionModule.createDirectChat(dc.endpoint_url, dc.model, dc.endpoint_id, { source: 'default' });
+          await sessionModule.createDirectChat(dc.endpoint_url, dc.model, dc.endpoint_id, { source: 'default', preservePendingWorkspace: true });
           _sendPerf.mark('direct_chat_create_done');
           const ok = await sessionModule.materializePendingSession();
           _sendPerf.mark('direct_chat_materialize_done');
@@ -2967,7 +2968,7 @@ import { invalidateSettings } from './appConfig.js';
       if (isIncognito) {
         fd.append('incognito', 'true');
       }
-      const _ws = (Storage.KEYS && Storage.get(Storage.KEYS.WORKSPACE, '')) || '';
+      const _ws = getWorkspace(streamSessionId);
       if (_ws) {
         fd.append('workspace', _ws);
       }
@@ -4757,7 +4758,7 @@ import { invalidateSettings } from './appConfig.js';
                 const _wsPath = (json.data && json.data.path) || '';
                 import('./workspace.js').then((m) => {
                   const ws = m.default || m;
-                  if (ws && ws.setWorkspace) ws.setWorkspace('');
+                  if (ws && ws.setWorkspace) ws.setWorkspace('', { sessionId: streamSessionId });
                 });
                 uiModule.showToast(
                   `Workspace ${_wsPath || '(unknown)'} is no longer usable; running without confinement`,
