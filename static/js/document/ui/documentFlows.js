@@ -4,7 +4,7 @@
  */
 
 import { _ensureDocChipRegistered, _hideLoadingOverlay, _minimizeNotesForDocumentOpen, _showLoadingOverlay, _syncDocIndicator, closePanel, openPanel, renderTabs, saveCurrentToMap, showEmptyState, switchToDoc } from '../application/documentCommands.js';
-import { _docActiveKey, _docMinimizedKey, _docOpenKey, _forgetActiveDoc, _markDocVisibleState, addDocToTabs, clearMarkdownDraft } from '../application/documentSession.js';
+import { _docActiveKey, _docMinimizedKey, _docOpenKey, _forgetActiveDoc, _markDocVisibleState, _persistActiveDocToSession, _resolveActiveDocTarget, addDocToTabs, clearMarkdownDraft } from '../application/documentSession.js';
 import { API_BASE, _closingDocs, _deletedDocIds, _documentNavigationGeneration, _inFlightDeletes, _lastSessionId, _minimizedDocId, activeDocId, beginDelete, bumpNavigationGeneration, docs, endDelete, isOpen, markDeleted, registerDocument, releaseClosingDraft, removeDocument, retainClosingDraft, setActiveDocId, setLastSessionId, setMinimizedDocId, setPanelOpen } from '../application/documentState.js';
 import { _cancelAutoSave, _pendingAutoSaves, _saveClosingDraft, _scheduleAutoSave, saveDocument } from '../application/persistence.js';
 import { _isRichTextLang } from '../domain/documentKinds.js';
@@ -23,7 +23,10 @@ import { suspendSuggestions } from './suggestions.js';
 export function _rememberActiveDoc(docId) {
     const doc = docs.get(docId);
     const sessionId = doc?.sessionId || _lastSessionId || sessionModule?.getCurrentSessionId?.();
-    if (sessionId && docId) localStorage.setItem(_docActiveKey(sessionId), docId);
+    if (sessionId && docId) {
+      localStorage.setItem(_docActiveKey(sessionId), docId);
+      _persistActiveDocToSession(sessionId, docId, { apiBase: API_BASE, sessionModule });
+    }
   }
 
 export function _visibleDocIdsForCurrentSession() {
@@ -79,7 +82,7 @@ export function _detachDocFromSession(docId, { toast = false } = {}) {
       markDeleted(docId);
       fetch(`${API_BASE}/api/document/${docId}`, { method: 'DELETE' }).catch(() => {});
     }
-    _forgetActiveDoc(doc?.sessionId || _lastSessionId, docId);
+    _forgetActiveDoc(doc?.sessionId || _lastSessionId, docId, { apiBase: API_BASE, sessionModule });
     removeDocument(docId);
     _syncDocIndicator();
   }
@@ -419,6 +422,8 @@ export async function loadSessionDocs(sessionId, opts = {}) {
       // Only load active docs
       const activeDocs = allDocs.filter(d => d.is_active);
       if (activeDocs.length === 0) {
+        // Clear any stale active-document pointer when the chat has no active docs left.
+        _resolveActiveDocTarget(activeDocs, sessionId, { apiBase: API_BASE, sessionModule });
         // No docs yet — show empty editor, doc will be created when user types
         if (!restoreMode || shouldRestoreOpen) {
           if (!isOpen) openPanel();
@@ -439,11 +444,7 @@ export async function loadSessionDocs(sessionId, opts = {}) {
       // Keeping only the panel-open bit made a hard refresh reopen the editor
       // on activeDocs[0], silently severing follow-up edits from the document
       // the user had actually been discussing.
-      const rememberedDocId = localStorage.getItem(_docActiveKey(sessionId));
-      const target = activeDocs.find(doc => doc.id === rememberedDocId) || activeDocs[0];
-      if (rememberedDocId && target.id !== rememberedDocId) {
-        localStorage.removeItem(_docActiveKey(sessionId));
-      }
+      const target = _resolveActiveDocTarget(activeDocs, sessionId, { apiBase: API_BASE, sessionModule });
       if (restoreMode && !shouldRestoreOpen) {
         // Coming back to a chat with documents should advertise the doc without
         // stealing half the screen. Default to a docked chip; only reopen the
@@ -578,7 +579,7 @@ export async function deleteActiveDocument() {
         // Remove tab
         const tab = document.querySelector(`.doc-tab[data-doc-id="${idToDelete}"]`);
         if (tab) tab.remove();
-        _forgetActiveDoc(targetDoc?.sessionId || _lastSessionId, idToDelete);
+        _forgetActiveDoc(targetDoc?.sessionId || _lastSessionId, idToDelete, { apiBase: API_BASE, sessionModule });
         removeDocument(idToDelete);
         releaseClosingDraft(idToDelete);
         // Switch to another doc or close panel when deleting the currently viewed doc

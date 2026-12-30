@@ -1008,7 +1008,14 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                 # Empty string = unlink from session
                 if req.session_id:
                     _get_session_or_404(db, req.session_id, user)
-                doc.session_id = req.session_id if req.session_id else None
+                old_session_id = doc.session_id
+                new_session_id = req.session_id if req.session_id else None
+                doc.session_id = new_session_id
+                if old_session_id and old_session_id != new_session_id:
+                    db.query(DbSession).filter(
+                        DbSession.id == old_session_id,
+                        DbSession.active_document_id == doc_id,
+                    ).update({"active_document_id": None}, synchronize_session=False)
                 if not req.session_id:
                     # Tab closed / doc detached from its session — drop the
                     # in-memory active-doc pointer so the last-resort injection
@@ -1040,6 +1047,9 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                 raise HTTPException(404, "Document not found")
             _verify_doc_owner(db, doc, user)
             doc.is_active = False
+            db.query(DbSession).filter(
+                DbSession.active_document_id == doc_id,
+            ).update({"active_document_id": None}, synchronize_session=False)
             # Closed/deleted — drop the in-memory active-doc pointer so it isn't
             # re-injected into a later, unrelated chat (#1160).
             try:

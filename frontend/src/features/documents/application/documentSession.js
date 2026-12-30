@@ -10,9 +10,65 @@ export const _docOpenKey = (sessionId) => 'odysseus-doc-open-' + sessionId;
 export const _docMinimizedKey = (sessionId) => 'odysseus-doc-minimized-' + sessionId;
 export const _docActiveKey = (sessionId) => 'odysseus-doc-active-' + sessionId;
 
-export function _forgetActiveDoc(sessionId, docId) {
-  if (!sessionId || localStorage.getItem(_docActiveKey(sessionId)) !== docId) return;
-  localStorage.removeItem(_docActiveKey(sessionId));
+export function _getSessionActiveDocId(sessionId, sessionModule = null) {
+  if (!sessionId) return null;
+  const sessions = sessionModule?.getSessions?.();
+  if (!Array.isArray(sessions)) return null;
+  return sessions.find(s => s.id === sessionId)?.active_document_id || null;
+}
+
+export function _syncLocalSessionActiveDoc(sessionId, docId, sessionModule = null) {
+  if (!sessionId) return;
+  const sessions = sessionModule?.getSessions?.();
+  if (!Array.isArray(sessions)) return;
+  const session = sessions.find(s => s.id === sessionId);
+  if (session) session.active_document_id = docId || null;
+}
+
+export function _persistActiveDocToSession(sessionId, docId, { apiBase = '', sessionModule = null, fetchFn = globalThis.fetch } = {}) {
+  if (!sessionId) return null;
+  const normalized = docId || null;
+  _syncLocalSessionActiveDoc(sessionId, normalized, sessionModule);
+  if (typeof fetchFn !== 'function') return null;
+  const body = new FormData();
+  body.append('active_document_id', normalized ?? '');
+  return Promise.resolve(fetchFn(`${apiBase}/api/session/${encodeURIComponent(sessionId)}`, {
+    method: 'PATCH',
+    credentials: 'same-origin',
+    body,
+  })).catch(() => {});
+}
+
+export function _resolveActiveDocTarget(activeDocs, sessionId, { apiBase = '', sessionModule = null, fetchFn = globalThis.fetch } = {}) {
+  const rememberedDocId = localStorage.getItem(_docActiveKey(sessionId));
+  const backendDocId = _getSessionActiveDocId(sessionId, sessionModule);
+  if (!Array.isArray(activeDocs) || activeDocs.length === 0) {
+    if (rememberedDocId) localStorage.removeItem(_docActiveKey(sessionId));
+    if (backendDocId) _persistActiveDocToSession(sessionId, null, { apiBase, sessionModule, fetchFn });
+    return null;
+  }
+  const target = (backendDocId && activeDocs.find(doc => doc.id === backendDocId))
+    || activeDocs.find(doc => doc.id === rememberedDocId) || activeDocs[0];
+  if (rememberedDocId && target.id !== rememberedDocId) {
+    localStorage.removeItem(_docActiveKey(sessionId));
+  }
+  if (backendDocId && target.id !== backendDocId) {
+    _persistActiveDocToSession(sessionId, target.id, { apiBase, sessionModule, fetchFn });
+  }
+  if (sessionId && target.id) {
+    localStorage.setItem(_docActiveKey(sessionId), target.id);
+  }
+  return target;
+}
+
+export function _forgetActiveDoc(sessionId, docId, opts = {}) {
+  if (!sessionId) return;
+  const localMatches = localStorage.getItem(_docActiveKey(sessionId)) === docId;
+  if (localMatches) localStorage.removeItem(_docActiveKey(sessionId));
+  const backendMatches = _getSessionActiveDocId(sessionId, opts.sessionModule) === docId;
+  if (opts.sessionModule && backendMatches) {
+    _persistActiveDocToSession(sessionId, null, opts);
+  }
 }
 
 export function _markDocVisibleState(sessionId, state) {

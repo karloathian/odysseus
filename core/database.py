@@ -350,6 +350,8 @@ class Session(TimestampMixin, Base):
     # Set with note_scope_id at creation and put in the context of every
     # turn of the chat; a request never supplies it.
     note_focus_task = Column(Text, nullable=True, default=None)
+    # Last active document tab in this chat (synced across devices).
+    active_document_id = Column(String, nullable=True, default=None)
     
     
     # Indexes - optimized composites
@@ -1180,6 +1182,7 @@ def _migrate_add_session_generation_settings_columns():
                 "max_tokens_override": "INTEGER",
                 "note_scope_id": "VARCHAR",
                 "note_focus_task": "TEXT",
+                "active_document_id": "VARCHAR",
             }
             for name, sql_type in additions.items():
                 if name not in columns:
