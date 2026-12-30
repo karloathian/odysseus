@@ -70,7 +70,12 @@ export function handleUIControl(uiData) {
         }
       }
       var ts = Storage.getJSON(Storage.KEYS.TOGGLES, {});
-      ts[uiData.toggle_name] = !!uiData.state;
+      if (uiData.toggle_name === 'web') {
+        var modeKey = (ts.mode === 'agent') ? 'web_agent' : 'web_chat';
+        ts[modeKey] = !!uiData.state;
+      } else {
+        ts[uiData.toggle_name] = !!uiData.state;
+      }
       Storage.setJSON(Storage.KEYS.TOGGLES, ts);
 
     } else if (uiEvent === 'set_mode' || uiData.ui_event === 'set_mode') {

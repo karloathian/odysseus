@@ -2949,8 +2949,10 @@ import { invalidateSettings } from './appConfig.js';
 	      if (el('web-toggle').checked) {
 	        if (!isAgentMode) {
 	          fd.append('use_web', 'true');
-        }
-      }
+	        }
+	      } else if (!isAgentMode) {
+	        fd.append('allow_web_search', 'false');
+	      }
       if (isAgentMode) {
         fd.append('allow_web_search', el('web-toggle').checked ? 'true' : 'false');
       }
@@ -4436,7 +4438,7 @@ import { invalidateSettings } from './appConfig.js';
 	                }
 	                if (json.thinking) {
 	                  if (!_thinkOpen) { _delta = '<think>' + _delta; _thinkOpen = true; }
-	                } else if (_thinkOpen) {
+	                } else if (_thinkOpen && String(_delta || '').trim().length > 0) {
                   _delta = '</think>' + _delta; _thinkOpen = false;
 	                }
 	                const wasEmpty = !accumulated;

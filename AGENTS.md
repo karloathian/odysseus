@@ -34,3 +34,32 @@ Single-context layout (`GLOSSARY.md` and `docs/adr/` at repo root, created lazil
 - Focused tests: `python tests/run_focus.py --area <area>` (e.g., `security`, `routes`, `services`, `cli`, `js`, `unit`)
 - JS syntax check (when editing `static/js/`): `node --check static/js/<file>.js`
 - Playwright E2E (when editing relevant UI): `npm run test:photo-editor` or `npm run test:ios-layout`
+
+## Docker Rebuild (with `bwrap`)
+
+`.env` loads `docker-compose.override.yml`, which builds `odysseus-local-bwrap:latest` from `Dockerfile.bwrap` (`FROM odysseus-local:latest` + `bubblewrap`). Because `odysseus-odysseus-1` does not bind-mount the repo root, rebuild **both** layers after code changes:
+
+```powershell
+# 1. Build base local image from repo Dockerfile
+docker build -t odysseus-local:latest .
+
+# 2. Build bwrap layer and recreate container
+docker compose up -d --build odysseus
+
+# 3. Verify API health and bwrap execution (runs as non-root `odysseus` user)
+docker exec odysseus-odysseus-1 curl -fsS http://127.0.0.1:7000/api/health
+docker exec -u odysseus odysseus-odysseus-1 bwrap --ro-bind / / --dev /dev --proc /proc /bin/echo bwrap-ok
+```
+
+When updating `llama-cuda` (`docker-compose.yml` flags such as `--jinja` / `--reasoning-format deepseek`), recreate it with:
+
+```powershell
+docker compose up -d llama-cuda
+```
+
+*Note:* If host Python lacks runtime deps (`httpx`, etc.), run targeted pytest suites inside an ephemeral container using `--entrypoint sh`:
+
+```powershell
+docker run --rm --entrypoint sh -v "${PWD}:/app" -w /app odysseus-local-bwrap:latest -c `
+  "pip install -q --target /tmp/pydeps pytest pytest-asyncio && PYTHONPATH=/tmp/pydeps:/app python -m pytest -v tests/<test_file>.py"
+```

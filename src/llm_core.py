@@ -2753,7 +2753,10 @@ def _sanitize_llm_messages(messages: List[Dict]) -> List[Dict]:
 
         last = merged[-1]
         if last.get("role") == "user" and item.get("role") == "user":
-            if _is_untrusted_context_content(last.get("content")):
+            if (
+                _is_untrusted_context_content(last.get("content"))
+                or _is_untrusted_context_content(item.get("content"))
+            ):
                 merged.append({"role": "assistant", "content": _REFERENCE_CONTEXT_BOUNDARY})
                 merged.append(item)
                 continue
@@ -2988,20 +2991,24 @@ def llm_call(url: str, model: str, messages: List[Dict], temperature: Optional[f
     if isinstance(headers, dict):
         h.update(headers)
 
-    messages_copy = _sanitize_llm_messages(messages)
-
-    # Consolidate multiple system messages into one at the start.
+    # Consolidate multiple system messages into one at the start before
+    # sanitizing so hoisted system turns cannot split consecutive user turns.
     sys_parts = []
     non_sys = []
-    for m in messages_copy:
+    for m in messages or []:
+        if not isinstance(m, dict):
+            continue
         if m.get("role") == "system":
-            sys_parts.append(m.get('content') or '')
+            if m.get("content"):
+                sys_parts.append(m.get("content"))
         else:
             non_sys.append(m)
     if sys_parts:
-        messages_copy = [{"role": "system", "content": "\n\n".join(sys_parts)}] + non_sys
+        messages_to_sanitize = [{"role": "system", "content": "\n\n".join(sys_parts)}] + non_sys
     else:
-        messages_copy = non_sys
+        messages_to_sanitize = non_sys
+
+    messages_copy = _sanitize_llm_messages(messages_to_sanitize)
 
     provider = _detect_provider(url)
     cache_key = _get_cache_key(
@@ -3301,20 +3308,24 @@ async def llm_call_async(
     """Asynchronous LLM call using httpx with connection pooling, timeout, retry logic, and performance logging."""
     temperature = model_customization.resolve_temperature(url, model, temperature)
     provider = _detect_provider(url)
-    messages_copy = _sanitize_llm_messages(messages)
-
-    # Consolidate multiple system messages into one at the start.
+    # Consolidate multiple system messages into one at the start before
+    # sanitizing so hoisted system turns cannot split consecutive user turns.
     sys_parts = []
     non_sys = []
-    for m in messages_copy:
+    for m in messages or []:
+        if not isinstance(m, dict):
+            continue
         if m.get("role") == "system":
-            sys_parts.append(m.get('content') or '')
+            if m.get("content"):
+                sys_parts.append(m.get("content"))
         else:
             non_sys.append(m)
     if sys_parts:
-        messages_copy = [{"role": "system", "content": "\n\n".join(sys_parts)}] + non_sys
+        messages_to_sanitize = [{"role": "system", "content": "\n\n".join(sys_parts)}] + non_sys
     else:
-        messages_copy = non_sys
+        messages_to_sanitize = non_sys
+
+    messages_copy = _sanitize_llm_messages(messages_to_sanitize)
 
     # Non-streaming background callers historically inherited the 32k global
     # default even when the selected local endpoint exposed a smaller context
@@ -4374,27 +4385,31 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
     else:
         temperature = model_customization.resolve_temperature(url, model, temperature)
         provider = _detect_provider(url)
+        # Consolidate multiple system messages into one at the start before
+        # sanitizing so hoisted system turns cannot split consecutive user turns.
+        # Some models (e.g. Qwen3.5) reject system messages that aren't first.
+        sys_parts = []
+        non_sys = []
+        for m in messages or []:
+            if not isinstance(m, dict):
+                continue
+            if m.get("role") == "system":
+                if m.get("content"):
+                    sys_parts.append(m.get("content"))
+            else:
+                non_sys.append(m)
+        if sys_parts:
+            messages_to_sanitize = [{"role": "system", "content": "\n\n".join(sys_parts)}] + non_sys
+        else:
+            messages_to_sanitize = non_sys
+
         try:
-            messages_copy = _sanitize_llm_messages(messages)
+            messages_copy = _sanitize_llm_messages(messages_to_sanitize)
         except ValueError as exc:
             yield 'event: error\ndata: ' + json.dumps({
                 "error": str(exc), "status": 502, "fallback_eligible": False,
             }) + '\n\n'
             return
-
-        # Consolidate multiple system messages into one at the start.
-        # Some models (e.g. Qwen3.5) reject system messages that aren't first.
-        sys_parts = []
-        non_sys = []
-        for m in messages_copy:
-            if m.get("role") == "system":
-                sys_parts.append(m.get('content') or '')
-            else:
-                non_sys.append(m)
-        if sys_parts:
-            messages_copy = [{"role": "system", "content": "\n\n".join(sys_parts)}] + non_sys
-        else:
-            messages_copy = non_sys
 
         if provider == "anthropic":
             target_url = _normalize_anthropic_url(url)

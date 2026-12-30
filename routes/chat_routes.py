@@ -3964,8 +3964,7 @@ def setup_chat_routes(
             (_explicit_web_intent or _contextual_web_link_followup
              or _contextual_web_turn_followup or _clean_v3_web_intent)
             and web_intent_may_enable_for_turn(
-                None if (_contextual_web_turn_followup or _clean_v3_web_intent)
-                else allow_web_search,
+                allow_web_search,
                 message_denies_lookup=_explicitly_denies_web_lookup(message),
             )
         ):

@@ -1365,7 +1365,12 @@ async def stream_execution(options, profile):
                         }]
                         append_tool_results(
                             receipt_messages, '', [], texts, texts,
-                            False, 0, tool_result_records=records, preserve_all_reasoning_content=True,
+                            False, 0, tool_result_records=records,
+                            preserve_all_reasoning_content=(
+                                'deepseek' in str(
+                                    (continuation['route'][1] if continuation and continuation.get('route') else options.get('model')) or ''
+                                ).lower()
+                            ),
                         )
                         if batch_native:
                             native_messages = []
@@ -1373,7 +1378,9 @@ async def stream_execution(options, profile):
                                 native_messages, continuation['text'], [entry['call'] for entry in entries],
                                 [entry['result'] for entry in entries], texts, True, 0,
                                 tool_result_records=records, round_reasoning=continuation['reasoning'],
-                                preserve_all_reasoning_content=True,
+                                preserve_all_reasoning_content=(
+                                    'deepseek' in str(continuation['route'][1] or '').lower()
+                                ),
                             )
                             approval_exchange = (continuation['route'], native_messages, receipt_messages)
                         history.extend(receipt_messages)
@@ -1643,7 +1650,8 @@ async def stream_execution(options, profile):
                             history, result.text, [call for call, _ in batch],
                             failures if result.native_seen else [message] * len(batch),
                             [message] * len(batch), result.native_seen, state.rounds,
-                            round_reasoning=result.reasoning, preserve_all_reasoning_content=True,
+                            round_reasoning=result.reasoning,
+                            preserve_all_reasoning_content=('deepseek' in str(round_model or '').lower()),
                         )
                         repeated_failure = True
                     continue
@@ -1684,7 +1692,8 @@ async def stream_execution(options, profile):
                         history, result.text, batch_calls,
                         [run.output for run in runs] if result.native_seen else texts, texts,
                         result.native_seen, state.rounds, round_reasoning=result.reasoning,
-                        tool_result_records=records, preserve_all_reasoning_content=True)
+                        tool_result_records=records,
+                        preserve_all_reasoning_content=('deepseek' in str(round_model or '').lower()))
                     user_text = next((m.get('content', '') for m in reversed(options['messages'])
                                       if m.get('role') == 'user' and isinstance(m.get('content'), str)), '')
                     hint = domain_followup(user_text, records)
