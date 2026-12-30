@@ -1,5 +1,6 @@
 """Issue #4 — Backend persistence of each chat's active_document_id."""
 
+import os
 import tempfile
 import uuid
 from types import SimpleNamespace
@@ -39,7 +40,14 @@ def isolated_db(monkeypatch):
     monkeypatch.setattr(sroutes, "SessionLocal", factory)
     monkeypatch.setattr(droutes, "SessionLocal", factory)
     monkeypatch.setattr(sroutes, "_verify_session_owner", lambda *a, **k: None)
-    return engine, factory
+    try:
+        yield engine, factory
+    finally:
+        engine.dispose()
+        try:
+            os.unlink(tmp.name)
+        except FileNotFoundError:
+            pass
 
 
 def _req(user="tester"):
@@ -64,6 +72,20 @@ def _doc_endpoint(method, path):
         if getattr(r, "path", None) == path and method in getattr(r, "methods", set()):
             return r.endpoint
     raise RuntimeError(f"{method} {path} not found")
+
+
+def _patch_active_doc(patch_session, sid, active_document_id, user="tester"):
+    return patch_session(
+        _req(user),
+        sid=sid,
+        name=None,
+        folder=None,
+        model=None,
+        endpoint_url=None,
+        endpoint_id=None,
+        cwd=None,
+        active_document_id=active_document_id,
+    )
 
 
 def _make_session_mgr(session_objs):
@@ -128,12 +150,49 @@ def test_migration_adds_active_document_id_column(monkeypatch):
         conn.execute(text("CREATE TABLE sessions (id VARCHAR PRIMARY KEY)"))
     monkeypatch.setattr(cdb, "engine", engine)
 
-    cdb._migrate_add_session_generation_settings_columns()
-    cols = {c["name"] for c in inspect(engine).get_columns("sessions")}
-    assert "active_document_id" in cols
+    try:
+        cdb._migrate_add_session_generation_settings_columns()
+        cols = {c["name"] for c in inspect(engine).get_columns("sessions")}
+        assert "active_document_id" in cols
 
-    # Idempotent on second run
-    cdb._migrate_add_session_generation_settings_columns()
+        # Idempotent on second run
+        cdb._migrate_add_session_generation_settings_columns()
+    finally:
+        engine.dispose()
+        try:
+            os.unlink(tmp.name)
+        except FileNotFoundError:
+            pass
+
+
+def test_create_session_returns_nullable_active_document_id(isolated_db, monkeypatch):
+    mgr = MagicMock()
+    mgr.create_session.side_effect = lambda **kw: ChatSession(
+        id=kw["session_id"],
+        name=kw["name"],
+        model=kw["model"],
+        endpoint_url=kw["endpoint_url"],
+        owner=kw["owner"],
+    )
+    monkeypatch.setattr("src.event_bus.fire_event", lambda *a, **k: None)
+    create_session = _session_endpoint("POST", "/session", mgr)
+
+    resp = create_session(
+        _req(),
+        name="New Chat",
+        endpoint_url="",
+        model="m",
+        rag=None,
+        skip_validation="true",
+        api_key="",
+        endpoint_id="",
+        cwd=None,
+        note_id="",
+        note_focus_task="",
+        incognito=None,
+    )
+    assert isinstance(resp, SessionResponse)
+    assert resp.active_document_id is None
 
 
 def test_patch_session_persists_and_list_sessions_returns_active_document_id(isolated_db):
@@ -143,7 +202,7 @@ def test_patch_session_persists_and_list_sessions_returns_active_document_id(iso
     patch_session = _session_endpoint("PATCH", "/session/{sid}", mgr)
     list_sessions = _session_endpoint("GET", "/sessions", mgr)
 
-    res = patch_session(_req(), sid=sid, active_document_id=doc1_id)
+    res = _patch_active_doc(patch_session, sid, doc1_id)
     assert res["active_document_id"] == doc1_id
     assert s1.active_document_id == doc1_id
 
@@ -153,11 +212,11 @@ def test_patch_session_persists_and_list_sessions_returns_active_document_id(iso
     assert by_id[s2.id]["active_document_id"] is None
 
     # Switch to doc2
-    res2 = patch_session(_req(), sid=sid, active_document_id=doc2_id)
+    res2 = _patch_active_doc(patch_session, sid, doc2_id)
     assert res2["active_document_id"] == doc2_id
 
     # Clear with empty string
-    res3 = patch_session(_req(), sid=sid, active_document_id="")
+    res3 = _patch_active_doc(patch_session, sid, "")
     assert res3["active_document_id"] is None
     assert s1.active_document_id is None
 
@@ -170,12 +229,12 @@ def test_patch_session_rejects_foreign_missing_or_deleted_document(isolated_db):
 
     # Belongs to another session
     with pytest.raises(HTTPException) as exc:
-        patch_session(_req(), sid=sid, active_document_id=other_doc_id)
+        _patch_active_doc(patch_session, sid, other_doc_id)
     assert exc.value.status_code == 404
 
     # Does not exist
     with pytest.raises(HTTPException) as exc:
-        patch_session(_req(), sid=sid, active_document_id="nonexistent-doc")
+        _patch_active_doc(patch_session, sid, "nonexistent-doc")
     assert exc.value.status_code == 404
 
     # Soft-deleted
@@ -186,7 +245,7 @@ def test_patch_session_rejects_foreign_missing_or_deleted_document(isolated_db):
     finally:
         db.close()
     with pytest.raises(HTTPException) as exc:
-        patch_session(_req(), sid=sid, active_document_id=doc1_id)
+        _patch_active_doc(patch_session, sid, doc1_id)
     assert exc.value.status_code == 404
 
 
@@ -198,7 +257,7 @@ async def test_delete_document_clears_session_active_document_id(isolated_db):
     patch_session = _session_endpoint("PATCH", "/session/{sid}", mgr)
     delete_document = _doc_endpoint("DELETE", "/api/document/{doc_id}")
 
-    patch_session(_req(), sid=sid, active_document_id=doc1_id)
+    _patch_active_doc(patch_session, sid, doc1_id)
     await delete_document(_req(), doc1_id)
 
     db = factory()
@@ -218,7 +277,7 @@ async def test_move_or_detach_document_clears_old_session_active_document_id(iso
     patch_document = _doc_endpoint("PATCH", "/api/document/{doc_id}")
 
     # Move active doc to another session -> clears old session
-    patch_session(_req(), sid=sid, active_document_id=doc1_id)
+    _patch_active_doc(patch_session, sid, doc1_id)
     await patch_document(_req(), doc1_id, DocumentPatch(session_id=other_sid))
     db = factory()
     try:
@@ -228,7 +287,7 @@ async def test_move_or_detach_document_clears_old_session_active_document_id(iso
         db.close()
 
     # Detach active doc -> clears session; unlinking a different doc leaves pointer
-    patch_session(_req(), sid=sid, active_document_id=doc2_id)
+    _patch_active_doc(patch_session, sid, doc2_id)
     await patch_document(_req(), doc1_id, DocumentPatch(session_id=""))
     db = factory()
     try:

@@ -1,6 +1,7 @@
 // tests/documentSession.test.mjs
 import test, { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 
 // Set up mock localStorage globally before importing application modules
 const storage = new Map();
@@ -680,5 +681,48 @@ describe('Cross-device active document persistence (Issue #4)', () => {
     assert.equal(globalThis.localStorage.getItem(_docMinimizedKey('s-vis')), '1');
     assert.equal(globalThis.localStorage.getItem(_docOpenKey('s-vis')), null);
     assert.equal(calls.length, 0);
+  });
+
+  it('skips backend session persistence for session-less documents in _rememberActiveDoc', () => {
+    const flowsUrl = new URL('../frontend/src/features/documents/ui/documentFlows.js', import.meta.url);
+    const src = fs.readFileSync(flowsUrl, 'utf8');
+    const match = src.match(/export function _rememberActiveDoc\(docId\) \{[\s\S]*?\n  \}/);
+    assert.ok(match, '_rememberActiveDoc definition must exist in documentFlows.js');
+
+    const fnBody = match[0].replace(/^export function _rememberActiveDoc\(docId\) \{/, '').replace(/\n  \}$/, '');
+    const session = { id: 's-active', active_document_id: 'doc-real' };
+    const sessionModule = {
+      getCurrentSessionId: () => 's-active',
+      getSessions: () => [session],
+    };
+    const { calls, fetchFn } = makeFetchRecorder();
+    const docsMap = new Map([
+      ['email-draft', { id: 'email-draft', sessionId: null }],
+      ['doc-2', { id: 'doc-2', sessionId: 's-active' }],
+    ]);
+
+    const rememberActiveDoc = new Function(
+      'docId',
+      'docs',
+      '_lastSessionId',
+      'sessionModule',
+      'localStorage',
+      '_docActiveKey',
+      '_persistActiveDocToSession',
+      'API_BASE',
+      fnBody,
+    );
+    const persistSpy = (sid, did, opts) => _persistActiveDocToSession(sid, did, { ...opts, fetchFn });
+
+    // Session-less doc (e.g. email compose) must NOT poison backend session cache or PATCH
+    rememberActiveDoc('email-draft', docsMap, 's-active', sessionModule, globalThis.localStorage, _docActiveKey, persistSpy, '');
+    assert.equal(session.active_document_id, 'doc-real');
+    assert.equal(calls.length, 0);
+
+    // Session-bound doc matching target session MUST persist to backend
+    rememberActiveDoc('doc-2', docsMap, 's-active', sessionModule, globalThis.localStorage, _docActiveKey, persistSpy, '');
+    assert.equal(session.active_document_id, 'doc-2');
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0].form, { active_document_id: 'doc-2' });
   });
 });

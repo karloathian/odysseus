@@ -25,7 +25,9 @@ export function _rememberActiveDoc(docId) {
     const sessionId = doc?.sessionId || _lastSessionId || sessionModule?.getCurrentSessionId?.();
     if (sessionId && docId) {
       localStorage.setItem(_docActiveKey(sessionId), docId);
-      _persistActiveDocToSession(sessionId, docId, { apiBase: API_BASE, sessionModule });
+      if (doc?.sessionId && doc.sessionId === sessionId) {
+        _persistActiveDocToSession(sessionId, docId, { apiBase: API_BASE, sessionModule });
+      }
     }
   }
 
