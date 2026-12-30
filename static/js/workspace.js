@@ -16,6 +16,7 @@ let _curPath = '';
 let _defaultWorkspaceLoad = null;
 let _pendingWorkspace = '';
 const _sessionWorkspaces = new Map();
+const _sessionWriteSeq = new Map();
 let _listenersBound = false;
 
 function _currentSessionId() {
@@ -41,6 +42,12 @@ function _updateSessionCwd(sessionId, path) {
   if (sess) sess.cwd = path || null;
 }
 
+function _applyLocalSessionWorkspace(sessionId, path) {
+  _sessionWorkspaces.set(sessionId, path);
+  _updateSessionCwd(sessionId, path);
+  if (sessionId === _currentSessionId()) syncWorkspaceIndicator(path);
+}
+
 function _persistSessionWorkspace(sessionId, path) {
   if (!sessionId) return Promise.resolve({ ok: false });
   const fd = new FormData();
@@ -51,7 +58,7 @@ function _persistSessionWorkspace(sessionId, path) {
     body: fd,
   })
     .then(async (res) => ({ ok: res.ok, status: res.status }))
-    .catch(() => ({ ok: false }));
+    .catch((err) => ({ ok: false, error: err }));
 }
 
 export function getWorkspace(sessionId) {
@@ -105,11 +112,20 @@ export function setWorkspace(path, { sessionId, persist = true } = {}) {
   const currentSid = _currentSessionId();
   const targetSid = sessionId !== undefined ? (sessionId || '') : currentSid;
   if (targetSid) {
-    _sessionWorkspaces.set(targetSid, cleanPath);
-    _updateSessionCwd(targetSid, cleanPath);
-    if (targetSid === currentSid) syncWorkspaceIndicator(cleanPath);
-    if (persist) return _persistSessionWorkspace(targetSid, cleanPath);
-    return Promise.resolve({ ok: true });
+    const prevPath = getWorkspace(targetSid);
+    const seq = (_sessionWriteSeq.get(targetSid) || 0) + 1;
+    _sessionWriteSeq.set(targetSid, seq);
+    _applyLocalSessionWorkspace(targetSid, cleanPath);
+    if (!persist) return Promise.resolve({ ok: true });
+    return _persistSessionWorkspace(targetSid, cleanPath).then((res) => {
+      if (!res.ok && _sessionWriteSeq.get(targetSid) === seq) {
+        _applyLocalSessionWorkspace(targetSid, prevPath);
+        if (uiModule && uiModule.showError) {
+          uiModule.showError('Failed to save workspace');
+        }
+      }
+      return res;
+    });
   }
   _pendingWorkspace = cleanPath;
   syncWorkspaceIndicator(cleanPath);
@@ -129,7 +145,10 @@ export async function vetAndSetWorkspace(path) {
     if (!res.ok) return { ok: false, path: null };
     const data = await res.json();
     if (data.ok && data.path) {
-      setWorkspace(data.path, { sessionId: targetSid });
+      const saveRes = await setWorkspace(data.path, { sessionId: targetSid });
+      if (!saveRes || !saveRes.ok) {
+        return { ok: false, path: null, persistFailed: true };
+      }
       return { ok: true, path: data.path };
     }
     return { ok: false, path: null };
@@ -155,11 +174,15 @@ export async function loadDefaultWorkspace() {
 }
 
 export function clearWorkspace(options) {
-  const result = setWorkspace('', options);
   const currentSid = _currentSessionId();
   const targetSid = options && options.sessionId !== undefined ? (options.sessionId || '') : currentSid;
-  if (targetSid === currentSid && uiModule && uiModule.showToast) uiModule.showToast('Workspace cleared');
-  return result;
+  const result = setWorkspace('', options);
+  return result.then((res) => {
+    if (res && res.ok && targetSid === _currentSessionId() && uiModule && uiModule.showToast) {
+      uiModule.showToast('Workspace cleared');
+    }
+    return res;
+  });
 }
 
 async function _load(path) {
@@ -251,9 +274,13 @@ function _getModal() {
     }
   });
   _modal.querySelector('#workspace-use').addEventListener('click', () => {
-    setWorkspace(_curPath);
-    if (uiModule && uiModule.showToast) uiModule.showToast(`Workspace set: ${_basename(_curPath)}`);
+    const chosen = _curPath;
     closeWorkspaceBrowser();
+    setWorkspace(chosen).then((res) => {
+      if (res && res.ok && uiModule && uiModule.showToast) {
+        uiModule.showToast(`Workspace set: ${_basename(chosen)}`);
+      }
+    });
   });
   const content = _modal.querySelector('.modal-content');
   const header = _modal.querySelector('.modal-header');
@@ -285,7 +312,7 @@ export function initWorkspace() {
         _sessionWorkspaces.set(nextSid, _pendingWorkspace);
         _updateSessionCwd(nextSid, _pendingWorkspace);
         _pendingWorkspace = '';
-      } else if (!nextSid) {
+      } else if (!nextSid && !detail.preservePendingWorkspace) {
         _pendingWorkspace = '';
       }
       syncWorkspaceIndicator(getWorkspace(nextSid));

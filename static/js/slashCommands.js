@@ -1286,8 +1286,9 @@ async function _cmdWorkspace(args, ctx) {
     // Validate server-side before persisting so the pill never claims a
     // workspace the backend will refuse to bind (typo, file path, deleted
     // folder, sensitive dir, filesystem root).
-    workspaceModule.vetAndSetWorkspace(path).then(({ ok, path: resolvedPath }) => {
+    workspaceModule.vetAndSetWorkspace(path).then(({ ok, path: resolvedPath, persistFailed }) => {
       if (ok) slashReply(`Workspace set: <code>${uiModule.esc(resolvedPath)}</code>`);
+      else if (persistFailed) slashReply(`Could not save workspace for this chat: <code>${uiModule.esc(path)}</code>.`);
       else slashReply(`Not a usable workspace folder on the Odysseus backend: <code>${uiModule.esc(path)}</code>. If Odysseus is running in Docker, use the container path, usually <code>/app</code>, or use <code>/workspace pick</code>.`);
     });
     return true;
