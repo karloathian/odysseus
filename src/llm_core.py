@@ -831,7 +831,14 @@ class _InlineThinkingStream:
             if tag in {"<channel|>", "<|channel>response"}:
                 self.depth = 0
             elif tag.startswith("</"):
-                self.depth = max(0, self.depth - 1)
+                if self.depth == 0:
+                    # Preserve stray closing </think> when no opener was seen
+                    # (e.g. llama-server --jinja prefilling <think> in prompt)
+                    # so downstream parsers can move pre-</think> text into the
+                    # thinking block instead of leaking it as final output.
+                    parts.append((match.group(), False))
+                else:
+                    self.depth = max(0, self.depth - 1)
             else:
                 self.depth += 1
             start = match.end()
@@ -2633,6 +2640,16 @@ def _sanitize_llm_messages(messages: List[Dict]) -> List[Dict]:
     for msg in messages or []:
         if not isinstance(msg, dict):
             continue
+        # Drop runtime-only empty gate-carrier user messages after security
+        # observation so stripping metadata never emits an empty wire user turn.
+        msg_meta = msg.get("metadata")
+        if (
+            msg.get("role") == "user"
+            and msg.get("content") == ""
+            and isinstance(msg_meta, dict)
+            and msg_meta.get("tool_gate_untrusted") is True
+        ):
+            continue
         item = {k: v for k, v in msg.items() if k in allowed and v is not None}
         role = item.get("role")
         if not role:
@@ -4292,6 +4309,7 @@ def _openai_stream_payload(url, target_url, provider, model, messages, temperatu
         _is_ollama_openai_compat_url(url)
         and _supports_thinking(model)
         and not _is_odysseus_qwen_tool_router_model(model)
+        and _normalize_thinking_mode(thinking_mode) != "on"
     ):
         payload["think"] = False
     _apply_local_cache_affinity(payload, url, session_id)

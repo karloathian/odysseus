@@ -1637,10 +1637,21 @@ def _extract_thinking_meta(text: str) -> dict | None:
     # Strip time attr for parsing
     clean = re.sub(r'<think(?:ing)?\s+time="[\d.]+"', '<think', text)
 
-    think_match = re.match(r'^[\s]*<think(?:ing)?>([\s\S]*?)</think(?:ing)?>\s*([\s\S]*)', clean, re.IGNORECASE)
-    if think_match:
-        thinking = think_match.group(1).strip()
-        reply = think_match.group(2).strip()
+    # Consume one or more consecutive leading <think>...</think> blocks only
+    # (never strip XML/tag examples inside prose or fenced/inline code blocks).
+    leading_blocks: list[str] = []
+    pos = 0
+    while True:
+        m = re.match(r'\s*<think(?:ing)?>([\s\S]*?)</think(?:ing)?>', clean[pos:], re.IGNORECASE)
+        if not m:
+            break
+        block = m.group(1).strip()
+        if block:
+            leading_blocks.append(block)
+        pos += m.end()
+    if leading_blocks:
+        thinking = "\n\n".join(leading_blocks)
+        reply = clean[pos:].strip()
         # Only strip the thinking out into metadata when there's an actual reply
         # left over. If reply is empty (model hit max_tokens inside <think>, or
         # the turn was reasoning-only), keep the raw text as content — otherwise
@@ -1649,6 +1660,17 @@ def _extract_thinking_meta(text: str) -> dict | None:
         # block visually at display time, so nothing changes for the normal case.
         if thinking and reply:
             return {"thinking": thinking, "reply": reply, "time": think_time}
+
+    # Handle orphaned closing </think> with no opener (e.g. llama-server --jinja
+    # prefilling <think> in the prompt template), skipping code blocks/inline code.
+    orphan_match = re.match(r'^([\s\S]+?)</think(?:ing)?>\s*([\s\S]*)', clean, re.IGNORECASE)
+    if orphan_match:
+        prefix = orphan_match.group(1)
+        reply = orphan_match.group(2).strip()
+        in_fence = prefix.count("```") % 2 == 1
+        in_inline_code = (prefix.count("`") % 2 == 1) and not in_fence
+        if not in_fence and not in_inline_code and prefix.strip() and reply:
+            return {"thinking": prefix.strip(), "reply": reply, "time": think_time}
 
     # Detect Thinking Process: or Gemma-style reasoning
     normalized = _normalize_thinking(text)

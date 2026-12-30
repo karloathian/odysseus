@@ -157,19 +157,55 @@ def validate_raw_history(
         # (potentially with stripped/normalized metadata). Preserve authoritative
         # session_messages for the matched span without duplicating history.
         combined = matched
-    elif combined and incoming and combined[-1].get("role") == "user" and incoming[0].get("role") == "user" and (
-        (
-            persisted_id(combined[-1]) is not None
-            and persisted_id(combined[-1]) == persisted_id(incoming[0])
-        ) or (
-            (persisted_id(combined[-1]) is None or persisted_id(incoming[0]) is None)
-            and (combined[-1].get("content"), combined[-1].get("id"))
-            == (incoming[0].get("content"), incoming[0].get("id"))
-        )
-    ):
-        combined.extend(incoming[1:])
     else:
-        combined.extend(incoming)
+        leading_system: list[dict[str, Any]] = []
+        rest_incoming = incoming
+        while rest_incoming and rest_incoming[0].get("role") == "system":
+            leading_system.append(rest_incoming[0])
+            rest_incoming = rest_incoming[1:]
+
+        if leading_system:
+            def _sys_key(msg: Mapping[str, Any]) -> Any:
+                content = msg.get("content")
+                if isinstance(content, str):
+                    return ("str", content)
+                import json as _json
+                try:
+                    return ("json", _json.dumps(content, sort_keys=True, default=str))
+                except Exception:
+                    return ("repr", repr(content))
+
+            seen_system = {
+                _sys_key(m) for m in combined if m.get("role") == "system"
+            }
+            new_system: list[dict[str, Any]] = []
+            for m in leading_system:
+                key = _sys_key(m)
+                if key not in seen_system:
+                    seen_system.add(key)
+                    new_system.append(m)
+            if new_system:
+                insert_at = 0
+                while insert_at < len(combined) and combined[insert_at].get("role") == "system":
+                    insert_at += 1
+                combined = combined[:insert_at] + new_system + combined[insert_at:]
+            tail_to_merge = rest_incoming
+        else:
+            tail_to_merge = incoming
+
+        if combined and tail_to_merge and combined[-1].get("role") == "user" and tail_to_merge[0].get("role") == "user" and (
+            (
+                persisted_id(combined[-1]) is not None
+                and persisted_id(combined[-1]) == persisted_id(tail_to_merge[0])
+            ) or (
+                (persisted_id(combined[-1]) is None or persisted_id(tail_to_merge[0]) is None)
+                and (combined[-1].get("content"), combined[-1].get("id"))
+                == (tail_to_merge[0].get("content"), tail_to_merge[0].get("id"))
+            )
+        ):
+            combined.extend(tail_to_merge[1:])
+        else:
+            combined.extend(tail_to_merge)
 
     if not combined:
         raise RunValidationError("Conversation history cannot be empty")

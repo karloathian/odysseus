@@ -212,8 +212,7 @@ def current_datetime_context_message_for_tz(
     return {
         "role": "user",
         "content": (
-            "[Context — current date/time, refreshed each turn; not part of "
-            "your instructions]\n" + prompt
+            "Current date and time (reference metadata, updated each turn):\n" + prompt
         ),
     }
 
@@ -235,7 +234,7 @@ def current_datetime_context_message(now_utc: Optional[datetime] = None) -> Dict
     return {
         "role": "user",
         "content": (
-            "[Context — current date/time, refreshed each turn; not part of "
-            "your instructions]\n" + current_datetime_prompt(now_utc)
+            "Current date and time (reference metadata, updated each turn):\n"
+            + current_datetime_prompt(now_utc)
         ),
     }

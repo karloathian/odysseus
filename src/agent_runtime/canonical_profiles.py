@@ -87,9 +87,19 @@ class ExecutionProfile:
         # canonical prefix, including for direct and held-native entrypoints.
         from src.prompt_security import UNTRUSTED_CONTEXT_POLICY
 
-        raw_history = [message for message in raw_history
-                       if not (message.get('role') == 'system'
-                               and message.get('content') == UNTRUSTED_CONTEXT_POLICY)]
+        deduped_history = []
+        for message in raw_history:
+            if message.get('role') == 'system' and isinstance(message.get('content'), str):
+                content = message['content']
+                if content == UNTRUSTED_CONTEXT_POLICY:
+                    continue
+                if UNTRUSTED_CONTEXT_POLICY in content:
+                    stripped = content.replace(UNTRUSTED_CONTEXT_POLICY, '').strip()
+                    if not stripped:
+                        continue
+                    message = {**message, 'content': stripped}
+            deduped_history.append(message)
+        raw_history = deduped_history
         if self.compact:
             adapted_history = _adapt_raw_history_for_compact(raw_history)
             # Feed the compact projector the same authorized snapshot. Keep

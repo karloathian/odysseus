@@ -812,7 +812,14 @@ export function extractThinkingBlocks(text) {
     } else {
       const strayOpener = cleanContent.match(/^\s*<think(?:ing)?(?:\s+[^>]*)?>([\s\S]*)$/i);
       if (strayOpener) {
-        cleanContent = strayOpener[1];
+        const body = strayOpener[1].trim();
+        const strictReasoningStart = /^(?:thinking(?:\s+process)?\s*:|the\s+user\s+(?:wants|is\s+asking)|let\s+me\s+(?:think|analyze|check|break\s+this\s+down)|okay,\s+(?:the\s+user|let\s+me))/i;
+        if (body && strictReasoningStart.test(body)) {
+          thinkingBlocks.push(body);
+          cleanContent = '';
+        } else {
+          cleanContent = strayOpener[1];
+        }
       } else {
         cleanContent = cleanContent.replace(/<think(?:ing)?(?:\s+[^>]*)?>[\s\S]*$/gi, '');
       }

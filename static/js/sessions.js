@@ -2585,6 +2585,7 @@ export function createDirectChat(url, modelId, endpointId, opts = {}) {
   const incomingSource = opts.source || 'manual';
   const keepDocument = !!opts.keepDocument;
   if (
+    !opts.force &&
     _pendingChat &&
     _pendingChat.modelId &&
     _pendingChat.source === 'manual' &&

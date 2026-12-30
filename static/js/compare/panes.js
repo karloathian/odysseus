@@ -126,7 +126,11 @@ function togglePaneSettings(paneIdx, anchorBtn) {
   thinkingToggle.setAttribute('role', 'switch');
   thinkingToggle.setAttribute('aria-checked', thinkingOn ? 'true' : 'false');
   thinkingToggle.disabled = thinkingRequired;
-  if (thinkingRequired) thinkingToggle.title = 'This model requires reasoning';
+  if (thinkingRequired) {
+    thinkingToggle.title = 'This model requires reasoning';
+  } else {
+    thinkingRow.title = 'On enables model reasoning and shows thinking + final answer. Off asks the provider to disable reasoning (and hides trace if the model still emits it).';
+  }
   thinkingToggle.addEventListener('click', async () => {
     if (thinkingRequired) return;
     const next = !thinkingToggle.classList.contains('active');

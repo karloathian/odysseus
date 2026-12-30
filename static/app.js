@@ -250,6 +250,17 @@ _refreshDefaultChat();
 async function _createDirectChatFromPreferredModel(opts = {}) {
   if (!sessionModule) return false;
 
+  const dc = await _refreshDefaultChat();
+  if (dc) {
+    sessionModule.createDirectChat(dc.endpoint_url, dc.model, dc.endpoint_id, {
+      source: 'default',
+      force: true,
+      preservePendingWorkspace: false,
+      keepDocument: !!opts.keepDocument,
+    });
+    return true;
+  }
+
   const pending = sessionModule.getPendingChat && sessionModule.getPendingChat();
   if (pending && pending.url && pending.modelId && pending.endpointId) {
     sessionModule.createDirectChat(pending.url, pending.modelId, pending.endpointId, { source: pending.source || 'manual', keepDocument: !!opts.keepDocument });
@@ -261,12 +272,6 @@ async function _createDirectChatFromPreferredModel(opts = {}) {
   const current = sessions.find(s => s.id === currentId);
   if (current && current.endpoint_url && current.model && current.endpoint_id) {
     sessionModule.createDirectChat(current.endpoint_url, current.model, current.endpoint_id, { keepDocument: !!opts.keepDocument });
-    return true;
-  }
-
-  const dc = await _refreshDefaultChat();
-  if (dc) {
-    sessionModule.createDirectChat(dc.endpoint_url, dc.model, dc.endpoint_id, { source: 'default', keepDocument: !!opts.keepDocument });
     return true;
   }
 
@@ -1856,6 +1861,16 @@ function initializeEventListeners() {
     }
   }
 
+  function resetToolPrefsToDefault(mode) {
+    const state = loadToggleState();
+    MODE_TOOLS.forEach(({ stateKey }) => {
+      delete state[_modeKey(stateKey, 'agent')];
+      delete state[_modeKey(stateKey, 'chat')];
+    });
+    saveToggleState(state);
+    applyModeToToggles(mode || state.mode || 'chat');
+  }
+
   function applyModeToToggles(mode) {
     MODE_TOOLS.forEach(({ btnId, checkboxId, stateKey }) => {
       const btn = el(btnId);
@@ -1870,6 +1885,7 @@ function initializeEventListeners() {
       if (btn.style.display === 'none') return;
       const on = loadToolPref(stateKey, mode);
       btn.classList.toggle('active', on);
+      btn.setAttribute('aria-pressed', String(on));
       if (checkboxId) { const chk = el(checkboxId); if (chk) chk.checked = on; }
     });
   }
@@ -3423,6 +3439,8 @@ function initializeEventListeners() {
       // Clear research mode if active
       const _resChk = el('research-toggle');
       if (_resChk && _resChk.checked) _syncResearchIndicator(false);
+      // Reset per-mode tool overrides (web search, shell) back to defaults
+      resetToolPrefsToDefault();
       if (preferModel && await _createDirectChatFromPreferredModel({ keepDocument: shouldCarryDocument })) {
         if (shouldCarryDocument) {
           try {
@@ -4152,20 +4170,10 @@ function startOdysseusApp() {
 	          _updateSendBtnIcon();
 	          return;
 	        }
-	        if (sessionModule) {
-	          const sessions = sessionModule.getSessions();
-	          const currentId = sessionModule.getCurrentSessionId();
-	          const current = sessions.find(s => s.id === currentId);
-          if (current && current.endpoint_url && current.model) {
-            sessionModule.createDirectChat(current.endpoint_url, current.model, current.endpoint_id);
-          } else {
-            // Fallback to rail button
-            const railNew = el('rail-new-session');
-            if (railNew) railNew.click();
-          }
-        }
-        return;
-      }
+	        const railNew = el('rail-new-session');
+	        if (railNew) railNew.click();
+	        return;
+	      }
 
       // If input is empty and STT is enabled, start recording
       if (!hasText && !hasFiles && _isSttEnabled()) {

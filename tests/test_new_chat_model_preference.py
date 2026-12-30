@@ -10,7 +10,7 @@ def _slice(source, start_marker, end_marker):
     return source[start:end]
 
 
-def test_new_chat_prefers_pending_and_current_model_before_default():
+def test_new_chat_prefers_default_model_before_pending_and_current():
     source = APP_JS.read_text(encoding="utf-8")
     helper = _slice(
         source,
@@ -19,9 +19,42 @@ def test_new_chat_prefers_pending_and_current_model_before_default():
     )
 
     default_pos = helper.index("const dc = await _refreshDefaultChat();")
-    assert helper.index("sessionModule.getPendingChat") < default_pos
-    assert helper.index("current.endpoint_url") < default_pos
+    assert default_pos < helper.index("sessionModule.getPendingChat")
+    assert default_pos < helper.index("current.endpoint_url")
     assert default_pos < helper.index("const withModel = sessions.filter")
+    assert "force: true" in helper
+    assert "preservePendingWorkspace: false" in helper
+
+
+def test_new_chat_resets_tool_prefs_to_default():
+    source = APP_JS.read_text(encoding="utf-8")
+    reset_helper = _slice(
+        source,
+        "function resetToolPrefsToDefault(",
+        "function applyModeToToggles(",
+    )
+    shared_handler = _slice(
+        source,
+        "async function _handleNewChatAction",
+        "// New session button on icon rail",
+    )
+
+    assert "delete state[_modeKey(stateKey, 'agent')];" in reset_helper
+    assert "delete state[_modeKey(stateKey, 'chat')];" in reset_helper
+    assert "applyModeToToggles(" in reset_helper
+    assert "resetToolPrefsToDefault();" in shared_handler
+
+
+def test_send_button_newchat_mode_delegates_to_shared_new_chat_action():
+    source = APP_JS.read_text(encoding="utf-8")
+    handler = _slice(
+        source,
+        "if (!hasText && !hasFiles && sendBtn.dataset.mode === 'newchat')",
+        "// If input is empty and STT is enabled",
+    )
+
+    assert "el('rail-new-session')" in handler
+    assert "sessionModule.createDirectChat" not in handler
 
 
 def test_desktop_new_chat_actions_use_shared_preference_helper():
