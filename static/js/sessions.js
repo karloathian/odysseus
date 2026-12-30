@@ -2497,6 +2497,7 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
       if (docBtn) {
         docBtn.classList.remove('active');
         docBtn.classList.toggle('has-docs', hasDocs);
+        docBtn.style.display = hasDocs ? 'none' : '';
       }
       const docInd = document.getElementById('doc-indicator-btn');
       if (docInd) docInd.classList.toggle('visible', hasDocs);
