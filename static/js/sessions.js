@@ -2685,6 +2685,10 @@ export async function materializePendingSession() {
     if (pending.endpointId) {
       fd.append('endpoint_id', pending.endpointId);
     }
+    const pendingWorkspace = window.workspaceModule?.getWorkspace?.('') || '';
+    if (pendingWorkspace) {
+      fd.append('cwd', pendingWorkspace);
+    }
 
     let res;
     try {

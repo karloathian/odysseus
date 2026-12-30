@@ -5,7 +5,6 @@
 // chat request sends `workspace` so the agent's file/shell tools are confined
 // to that folder (see routes/chat_routes.py + src/tool_execution.py).
 
-import Storage, { KEYS } from './storage.js';
 import uiModule from './ui.js?v=20260916largetoolscroll1';
 import { makeWindowDraggable } from './windowDrag.js';
 
@@ -15,9 +14,52 @@ const _FOLDER_SVG = '<svg class="workspace-row-icon" width="15" height="15" view
 let _modal = null;
 let _curPath = '';
 let _defaultWorkspaceLoad = null;
+let _pendingWorkspace = '';
+const _sessionWorkspaces = new Map();
+let _listenersBound = false;
 
-export function getWorkspace() {
-  return Storage.get(KEYS.WORKSPACE, '') || '';
+function _currentSessionId() {
+  try {
+    return (window.sessionModule && window.sessionModule.getCurrentSessionId && window.sessionModule.getCurrentSessionId()) || '';
+  } catch (_) {
+    return '';
+  }
+}
+
+function _findSession(sessionId) {
+  if (!sessionId) return null;
+  try {
+    const list = window.sessionModule && window.sessionModule.getSessions && window.sessionModule.getSessions();
+    return Array.isArray(list) ? (list.find((s) => s && s.id === sessionId) || null) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function _updateSessionCwd(sessionId, path) {
+  const sess = _findSession(sessionId);
+  if (sess) sess.cwd = path || null;
+}
+
+function _persistSessionWorkspace(sessionId, path) {
+  if (!sessionId) return Promise.resolve({ ok: false });
+  const fd = new FormData();
+  fd.append('cwd', path || '');
+  return fetch(`${API_BASE}/api/session/${encodeURIComponent(sessionId)}`, {
+    method: 'PATCH',
+    credentials: 'same-origin',
+    body: fd,
+  })
+    .then(async (res) => ({ ok: res.ok, status: res.status }))
+    .catch(() => ({ ok: false }));
+}
+
+export function getWorkspace(sessionId) {
+  const targetSid = sessionId !== undefined ? (sessionId || '') : _currentSessionId();
+  if (!targetSid) return _pendingWorkspace;
+  if (_sessionWorkspaces.has(targetSid)) return _sessionWorkspaces.get(targetSid);
+  const sess = _findSession(targetSid);
+  return sess && sess.cwd ? String(sess.cwd).trim() : '';
 }
 
 function _basename(p) {
@@ -58,10 +100,20 @@ export function applyMode(_mode) {
   syncWorkspaceIndicator(getWorkspace());
 }
 
-export function setWorkspace(path) {
-  if (path) Storage.set(KEYS.WORKSPACE, path);
-  else Storage.remove(KEYS.WORKSPACE);
-  syncWorkspaceIndicator(path || '');
+export function setWorkspace(path, { sessionId, persist = true } = {}) {
+  const cleanPath = path ? String(path).trim() : '';
+  const currentSid = _currentSessionId();
+  const targetSid = sessionId !== undefined ? (sessionId || '') : currentSid;
+  if (targetSid) {
+    _sessionWorkspaces.set(targetSid, cleanPath);
+    _updateSessionCwd(targetSid, cleanPath);
+    if (targetSid === currentSid) syncWorkspaceIndicator(cleanPath);
+    if (persist) return _persistSessionWorkspace(targetSid, cleanPath);
+    return Promise.resolve({ ok: true });
+  }
+  _pendingWorkspace = cleanPath;
+  syncWorkspaceIndicator(cleanPath);
+  return Promise.resolve({ ok: true });
 }
 
 /**
@@ -71,12 +123,13 @@ export function setWorkspace(path) {
  * backend silently refuses to bind it on every send.
  */
 export async function vetAndSetWorkspace(path) {
+  const targetSid = _currentSessionId();
   try {
     const res = await fetch(`${API_BASE}/api/workspace/vet?path=${encodeURIComponent(path)}`, { credentials: 'same-origin' });
     if (!res.ok) return { ok: false, path: null };
     const data = await res.json();
     if (data.ok && data.path) {
-      setWorkspace(data.path);
+      setWorkspace(data.path, { sessionId: targetSid });
       return { ok: true, path: data.path };
     }
     return { ok: false, path: null };
@@ -101,9 +154,12 @@ export async function loadDefaultWorkspace() {
   return _defaultWorkspaceLoad;
 }
 
-export function clearWorkspace() {
-  setWorkspace('');
-  if (uiModule && uiModule.showToast) uiModule.showToast('Workspace cleared');
+export function clearWorkspace(options) {
+  const result = setWorkspace('', options);
+  const currentSid = _currentSessionId();
+  const targetSid = options && options.sessionId !== undefined ? (options.sessionId || '') : currentSid;
+  if (targetSid === currentSid && uiModule && uiModule.showToast) uiModule.showToast('Workspace cleared');
+  return result;
 }
 
 async function _load(path) {
@@ -220,12 +276,26 @@ export function closeWorkspaceBrowser() {
 }
 
 export function initWorkspace() {
-  // Restore persisted workspace into the pill on load.
-  const current = getWorkspace();
-  syncWorkspaceIndicator(current);
-  // A browser has no trustworthy local launch directory. Let a deployment
-  // provide one explicitly, and only use it when the user has no saved choice.
-  if (!current) loadDefaultWorkspace();
+  if (!_listenersBound) {
+    _listenersBound = true;
+    window.addEventListener('odysseus:session-changed', (event) => {
+      const detail = (event && event.detail) || {};
+      const nextSid = detail.sessionId || '';
+      if (detail.materialized && nextSid && _pendingWorkspace) {
+        _sessionWorkspaces.set(nextSid, _pendingWorkspace);
+        _updateSessionCwd(nextSid, _pendingWorkspace);
+        _pendingWorkspace = '';
+      } else if (!nextSid) {
+        _pendingWorkspace = '';
+      }
+      syncWorkspaceIndicator(getWorkspace(nextSid));
+    });
+    window.addEventListener('odysseus:sessions-loaded', () => {
+      syncWorkspaceIndicator(getWorkspace());
+    });
+  }
+  // Sync indicator to the active session's backend cwd (empty for new chats).
+  syncWorkspaceIndicator(getWorkspace());
   const overflow = document.getElementById('overflow-workspace-btn');
   if (overflow) overflow.addEventListener('click', openWorkspaceBrowser);
   const pill = document.getElementById('workspace-indicator-btn');
