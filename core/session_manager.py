@@ -198,6 +198,7 @@ class SessionManager:
             temperature_override=getattr(db_session, "temperature_override", None),
             max_tokens_override=getattr(db_session, "max_tokens_override", None),
             cwd=getattr(db_session, "cwd", None) or None,
+            active_document_id=getattr(db_session, "active_document_id", None) or None,
             endpoint_id=getattr(db_session, "endpoint_id", None) or None,
         )
         session.message_count = getattr(db_session, "message_count", 0) or 0
@@ -265,6 +266,7 @@ class SessionManager:
             temperature_override=getattr(db_session, "temperature_override", None),
             max_tokens_override=getattr(db_session, "max_tokens_override", None),
             cwd=getattr(db_session, "cwd", None) or None,
+            active_document_id=getattr(db_session, "active_document_id", None) or None,
             endpoint_id=getattr(db_session, "endpoint_id", None) or None,
         )
 
@@ -786,6 +788,7 @@ class SessionManager:
             session.is_important = getattr(db_session, "is_important", False) or False
             session.is_incognito = bool(getattr(db_session, "is_incognito", False))
             session.cwd = getattr(db_session, "cwd", None) or None
+            session.active_document_id = getattr(db_session, "active_document_id", None) or None
             session.thinking_mode = getattr(db_session, "thinking_mode", "") or "off"
             session.temperature_override = getattr(db_session, "temperature_override", None)
             session.max_tokens_override = getattr(db_session, "max_tokens_override", None)

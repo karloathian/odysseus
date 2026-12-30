@@ -499,6 +499,7 @@ def setup_session_routes(
                     "message_count": s.message_count or 0,
                     # The note this chat was started from (always in its context).
                     "note_scope_id": getattr(s, "note_scope_id", None),
+                    "active_document_id": getattr(s, "active_document_id", None),
                 })
         finally:
             db.close()
@@ -692,6 +693,7 @@ def setup_session_routes(
             rag=str(rag).lower() == "true" if rag else False,
             archived=False,
             cwd=session.cwd,
+            active_document_id=getattr(session, "active_document_id", None),
             is_incognito=is_incognito,
         )    
     @router.patch("/session/{sid}")
@@ -701,6 +703,7 @@ def setup_session_routes(
         model: str = Form(None), endpoint_url: str = Form(None),
         endpoint_id: str = Form(None),
         cwd: str = Form(None),
+        active_document_id: str = Form(None),
     ):
         _verify_session_owner(request, sid)
         try:
@@ -734,6 +737,32 @@ def setup_session_routes(
                     db.commit()
                     session.cwd = clean_cwd
                     result["cwd"] = clean_cwd
+            finally:
+                db.close()
+        if active_document_id is not None:
+            clean_doc_id = active_document_id.strip() or None
+            db = SessionLocal()
+            try:
+                if clean_doc_id:
+                    from sqlalchemy import or_
+                    from core.database import Document
+                    user = effective_user(request)
+                    doc_q = db.query(Document).filter(
+                        Document.id == clean_doc_id,
+                        Document.session_id == sid,
+                        Document.is_active == True,
+                    )
+                    if user:
+                        doc_q = doc_q.filter(or_(Document.owner == user, Document.owner.is_(None)))
+                    if not doc_q.first():
+                        raise HTTPException(404, "Document not found in session")
+                db_session = db.query(DbSession).filter(DbSession.id == sid).first()
+                if db_session:
+                    db_session.active_document_id = clean_doc_id
+                    db_session.updated_at = utcnow_naive()
+                    db.commit()
+                    session.active_document_id = clean_doc_id
+                    result["active_document_id"] = clean_doc_id
             finally:
                 db.close()
         # Switch model/endpoint mid-session

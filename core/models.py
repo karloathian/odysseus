@@ -147,6 +147,7 @@ class Session:
     temperature_override: Optional[float] = None
     max_tokens_override: Optional[int] = None
     cwd: Optional[str] = None
+    active_document_id: Optional[str] = None
     # Registered ModelEndpoint id this session is bound to (None = legacy /
     # URL-matched). Lets two endpoints that share a provider URL but not
     # credentials stay distinguishable.
