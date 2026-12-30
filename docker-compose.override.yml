@@ -1,0 +1,8 @@
+   services:
+     odysseus:
+       image: odysseus-local-bwrap:latest
+       build:
+         context: .
+         dockerfile: Dockerfile.bwrap
+       security_opt:
+         - seccomp=unconfined

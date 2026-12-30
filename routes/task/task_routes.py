@@ -25,6 +25,80 @@ from routes.prefs_routes import _load_for_user, _update_off_loop
 
 logger = logging.getLogger(__name__)
 
+# Maximum body size accepted on POST /api/tasks/{task_id}/webhook/{token}.
+WEBHOOK_PAYLOAD_MAX_BYTES = 32 * 1024
+
+
+def _reject_json_constant(value: str):
+    raise ValueError(f"Invalid JSON constant: {value}")
+
+
+async def _read_webhook_payload(
+    request: Optional[Request],
+    *,
+    max_bytes: int = WEBHOOK_PAYLOAD_MAX_BYTES,
+) -> Any:
+    """Read and parse an optional JSON payload from a task webhook request.
+
+    - Empty or whitespace-only bodies return None so trigger-only webhooks keep
+      working identically.
+    - Payloads larger than ``max_bytes`` fail with HTTP 413 without buffering
+      unbounded input.
+    - Non-empty bodies must decode as UTF-8 and parse as valid JSON, otherwise
+      fail with HTTP 400.
+    """
+    if request is None:
+        return None
+
+    headers = getattr(request, "headers", None)
+    if headers is not None:
+        raw_cl = headers.get("content-length")
+        if raw_cl is not None:
+            try:
+                if int(raw_cl) > max_bytes:
+                    raise HTTPException(
+                        413,
+                        f"Webhook payload exceeds {max_bytes // 1024} KB limit",
+                    )
+            except ValueError:
+                pass
+
+    stream_fn = getattr(request, "stream", None)
+    if callable(stream_fn):
+        chunks = []
+        total = 0
+        async for chunk in stream_fn():
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > max_bytes:
+                raise HTTPException(
+                    413,
+                    f"Webhook payload exceeds {max_bytes // 1024} KB limit",
+                )
+            chunks.append(chunk)
+        raw_body = b"".join(chunks)
+    else:
+        raw_body = await request.body()
+        if len(raw_body) > max_bytes:
+            raise HTTPException(
+                413,
+                f"Webhook payload exceeds {max_bytes // 1024} KB limit",
+            )
+
+    if not raw_body or not raw_body.strip():
+        return None
+
+    try:
+        text = raw_body.decode("utf-8")
+    except UnicodeDecodeError:
+        raise HTTPException(400, "Webhook payload must be valid UTF-8 JSON")
+
+    try:
+        return json.loads(text, parse_constant=_reject_json_constant)
+    except (ValueError, RecursionError):
+        raise HTTPException(400, "Invalid JSON payload")
+
 
 def _seal_request_task_authority(request, prompt, task_type, action, owner):
     from src.agent_runtime.authority import MISSING_AUTHORITY, is_internal_tool_request, seal_task_authority
@@ -1156,7 +1230,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         ]}
 
     @router.post("/{task_id}/webhook/{token}")
-    async def webhook_trigger(task_id: str, token: str):
+    async def webhook_trigger(task_id: str, token: str, request: Request = None):
         """Unauthenticated endpoint — the token IS the auth."""
         db = SessionLocal()
         try:
@@ -1177,7 +1251,13 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                 raise HTTPException(403, f"Action '{task.action}' requires admin privileges")
         finally:
             db.close()
-        started = await task_scheduler.run_task_now(task_id)
+        webhook_payload = await _read_webhook_payload(request)
+        if webhook_payload is not None:
+            started = await task_scheduler.run_task_now(
+                task_id, webhook_payload=webhook_payload
+            )
+        else:
+            started = await task_scheduler.run_task_now(task_id)
         if not started:
             raise HTTPException(409, "Task is already running")
         return {"ok": True, "message": "Task triggered via webhook"}

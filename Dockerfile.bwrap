@@ -1,0 +1,6 @@
+FROM ghcr.io/odysseus-dev/odysseus:latest
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends bubblewrap && rm -rf /var/lib/apt/lists/*
+COPY routes/task/task_routes.py /app/routes/task/task_routes.py
+COPY src/task_scheduler.py /app/src/task_scheduler.py
+RUN chmod 0644 /app/routes/task/task_routes.py /app/src/task_scheduler.py
