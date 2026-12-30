@@ -426,6 +426,7 @@ class _AgentRenderState:
         self.owner = "streamed"
         self.content = ""
         self.replaced_turn = False
+        self._reset_on_next_delta = False
 
     def consume(self, event):
         event = dict(event)
@@ -439,14 +440,27 @@ class _AgentRenderState:
                 event.pop("delta", None)
             self.owner = "streamed" if event.get("render_owner") == "streamed" else "structured"
             self.replaced_turn = True
+            self._reset_on_next_delta = False
             event["replacement_scope"] = "turn"
+        elif (
+            event.get("type") == "agent_step"
+            and not event.get("stage")
+            and isinstance(event.get("round"), int)
+            and event.get("round") > 1
+        ):
+            if self.owner == "streamed" and self.content:
+                self._reset_on_next_delta = True
         elif event.get("delta") and not event.get("thinking"):
             if self.owner == "structured":
                 # final_response can be intermediate. A later model synthesis
                 # replaces it instead of being dropped or concatenated with it.
                 self.content = ""
                 self.owner = "streamed"
+                self._reset_on_next_delta = False
                 event["replacement_scope"] = "turn"
+            elif self._reset_on_next_delta:
+                self.content = ""
+                self._reset_on_next_delta = False
             self.content += event["delta"]
         if "delta" in event or event.get("type") == "final_response":
             event["render_owner"] = self.owner
@@ -5611,14 +5625,25 @@ def setup_chat_routes(
                                     "",
                                 )
                                 _visible_full_response = _visible_response_text_for_save(full_response)
+                                _prefer_final_round = bool(
+                                    _final_round_text
+                                    and _render_state.owner != "structured"
+                                    and _visible_full_response
+                                    and _visible_full_response != _final_round_text
+                                    and _visible_full_response.endswith(_final_round_text)
+                                )
                                 _response_to_save = (
-                                    _visible_full_response
-                                    or _final_round_text
-                                    or "The model ended without a visible answer."
+                                    _final_round_text
+                                    if _prefer_final_round
+                                    else (
+                                        _visible_full_response
+                                        or _final_round_text
+                                        or "The model ended without a visible answer."
+                                    )
                                 )
                                 if not (_visible_full_response or _final_round_text):
                                     yield f'data: {json.dumps({"type": "final_response", "content": _response_to_save})}\n\n'
-                                if _response_to_save and _round_texts:
+                                if _response_to_save and _round_texts and not _prefer_final_round:
                                     for _idx in range(len(_round_texts) - 1, -1, -1):
                                         if _visible_response_text_for_save(_round_texts[_idx]):
                                             _round_texts[_idx] = _response_to_save

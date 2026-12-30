@@ -2519,6 +2519,7 @@ import { invalidateSettings } from './appConfig.js';
     // cycle so a multi-round agent response (one reasoning phase PER round) wraps each
     // round's reasoning in its own <think>…</think> instead of leaking rounds 2+ as text.
     let _thinkOpen = false;
+    let _resetAccumulatedOnNextDelta = false;
     let holder = null;
     let finalMeta = null;
     let _canonicalTerminalSaved = false;
@@ -4375,6 +4376,7 @@ import { invalidateSettings } from './appConfig.js';
                   _cancelLiveThinkingWork();
                 }
                 accumulated = finalText;
+                _resetAccumulatedOnNextDelta = false;
                 if (!_isBg) currentAccumulated = accumulated;
                 if (_isBg) {
                   var bgFinal = _backgroundStreams.get(streamSessionId);
@@ -4409,6 +4411,7 @@ import { invalidateSettings } from './appConfig.js';
                   // The backend explicitly resumed synthesis after an
                   // intermediate structured answer. Start a fresh prose buffer.
                   accumulated = '';
+                  _resetAccumulatedOnNextDelta = false;
                   roundText = '';
                   roundReplyText = null;
                   roundFinalized = false;
@@ -4435,6 +4438,11 @@ import { invalidateSettings } from './appConfig.js';
 	                let _delta = json.delta;
 	                if (json.thinking && _suppressThinkingForPersona()) {
 	                  continue;
+	                }
+	                if (!json.thinking && _resetAccumulatedOnNextDelta && String(_delta || '').trim().length > 0) {
+	                  accumulated = '';
+	                  _resetAccumulatedOnNextDelta = false;
+	                  _thinkOpen = false;
 	                }
 	                if (json.thinking) {
 	                  if (!_thinkOpen) { _delta = '<think>' + _delta; _thinkOpen = true; }
@@ -5489,6 +5497,7 @@ import { invalidateSettings } from './appConfig.js';
                 box.appendChild(newWrap);
                 roundHolder = newWrap;
                 roundText = '';
+                _resetAccumulatedOnNextDelta = true;
                 // Destroy any previous spinner before creating new one
                 if (spinner && spinner.element) spinner.destroy();
                 // Show spinner while waiting for text (skip for research — has its own progress)
@@ -5818,10 +5827,13 @@ import { invalidateSettings } from './appConfig.js';
         }
 
         // Hide first bubble if it has no visible text content (e.g. agent went straight to tools)
+        // or if it duplicates the visible continuation round bubble's normalized text.
         if (holder !== roundHolder && holder.style.display !== 'none') {
           const _hBody = holder.querySelector('.body');
-          const _hText = _hBody ? _hBody.textContent.trim() : '';
-          if (!_hText) holder.style.display = 'none';
+          const _hText = _hBody ? _hBody.textContent.replace(/\s+/g, ' ').trim() : '';
+          const _rBody = (roundHolder && roundHolder.style.display !== 'none') ? roundHolder.querySelector('.body') : null;
+          const _rText = _rBody ? _rBody.textContent.replace(/\s+/g, ' ').trim() : '';
+          if (!_hText || (_rText && _hText === _rText)) holder.style.display = 'none';
         }
 
         // Attach footer to the last visible bubble (roundHolder for multi-round agent, holder for single)
