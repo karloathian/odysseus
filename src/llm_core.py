@@ -1897,9 +1897,13 @@ def _openrouter_refused_disabled_reasoning(raw, payload, model, target):
 
 
 def _apply_local_generation_stability(payload: Dict, url: str, model: str) -> None:
+    respect_explicit_temp = os.getenv(
+        "ODYSSEUS_RESPECT_EXPLICIT_TEMPERATURE", ""
+    ).strip().lower() in ("1", "true", "yes", "on")
     if _is_odysseus_qwen_tool_router_model(model) and is_local_endpoint(url):
-        payload["temperature"] = 0.0
-        payload["top_p"] = 1.0
+        if not (respect_explicit_temp and payload.get("temperature") is not None):
+            payload["temperature"] = 0.0
+            payload["top_p"] = 1.0
         payload.setdefault("stop", ["|end", "|end|", "<|end|>", "<|im_end|>", "<|endoftext|>", "</s>"])
         # Preserve the caller's explicit output budget. File-writing calls put
         # the complete body inside function arguments, so silently clamping an

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import os
 from types import SimpleNamespace
 
 
@@ -68,7 +69,11 @@ class ExecutionProfile:
                 prompt += ('\nTo call a tool, emit <tool_call>{"name":"offered_name",'
                            '"arguments":{}}</tool_call> with a JSON object for arguments.')
         temperature = options.get('temperature', 0.3)
-        if self.compact and is_odysseus_merged_tools_model(options['model']):
+        if (
+            self.compact
+            and is_odysseus_merged_tools_model(options['model'])
+            and os.getenv('ODYSSEUS_RESPECT_EXPLICIT_TEMPERATURE', '').strip().lower() not in ('1', 'true', 'yes', 'on')
+        ):
             temperature = 0.0
         return ({'role': 'system', 'content': prompt}, schemas, temperature)
 
