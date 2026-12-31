@@ -1264,13 +1264,28 @@ async def stream_execution(options, profile):
                 for projection in result_events(approved_block, approved_result):
                     yield event(projection)
                 deferred_calls = list(continuation['deferred']) if continuation else []
+                effect_entries = invocation.journal.effect_entries()
+                targets_after = _sealed_target_versions(approved, options.get('workspace'))
+                web_fetch_no_effect = (
+                    approved.tool_name == 'web_fetch'
+                    and action.execution_attempted
+                    and targets_before is None
+                    and all(
+                        not entry['mutation_attempted']
+                        for entry in effect_entries
+                        if entry['assessment'].action_id == action.action_id
+                    )
+                )
                 no_effect = (
                     not action.operation_succeeded
                     and recovered_failures < _MAX_APPROVED_FAILURE_RECOVERIES
-                    and _confirmed_no_effect(
-                        action, approved_result, targets_before,
-                        _sealed_target_versions(approved, options.get('workspace')),
-                        invocation.journal.effect_entries()))
+                    and (
+                        _confirmed_no_effect(
+                            action, approved_result, targets_before,
+                            targets_after, effect_entries)
+                        or web_fetch_no_effect
+                    )
+                )
                 if not action.operation_succeeded and not no_effect:
                     approval_error = str(
                         approved_result.get('error')

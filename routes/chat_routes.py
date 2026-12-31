@@ -3637,6 +3637,10 @@ def setup_chat_routes(
                 client_runtime_context=client_runtime_context,
             )
 
+        _ctx_can_use_agent = True
+        if auto_escalated:
+            _ctx_privs = _request_privileges(request, effective_user(request))
+            _ctx_can_use_agent = bool(_ctx_privs.get("can_use_agent", True)) if _ctx_privs else True
         # Build shared context (stream path uses enhanced_message for context preface)
         ctx = await build_chat_context(
             sess, request, chat_handler, chat_processor,
@@ -3647,7 +3651,7 @@ def setup_chat_routes(
             context_notes=context_notes_meta,
             preset_id=preset_id,
             att_ids=att_ids,
-            use_web=use_web,
+            use_web=(None if (auto_escalated and _ctx_can_use_agent) else use_web),
             use_rag=use_rag,
             time_filter=time_filter,
             incognito=incognito,

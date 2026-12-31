@@ -452,6 +452,11 @@ def setup_session_routes(
             for endpoint in endpoint_query.all():
                 route_url = build_chat_url(normalize_base(endpoint.base_url or '')).rstrip('/')
                 endpoint_routes.setdefault(route_url, []).append(endpoint)
+            def _utc_iso(dt):
+                if dt is None:
+                    return None
+                return dt.isoformat() if dt.tzinfo is not None else dt.isoformat() + "Z"
+
             sessions = []
             for s in rows:
                 if (
@@ -464,9 +469,9 @@ def setup_session_routes(
                 # Fall back to updated_at then created_at so sessions that
                 # predate the column (or have no messages) still sort sanely.
                 last_message_at = (
-                    s.last_message_at.isoformat() if s.last_message_at
-                    else (s.updated_at.isoformat() if s.updated_at
-                          else (s.created_at.isoformat() if s.created_at else None))
+                    _utc_iso(s.last_message_at) if s.last_message_at
+                    else (_utc_iso(s.updated_at) if s.updated_at
+                          else _utc_iso(s.created_at))
                 )
                 matches = endpoint_routes.get((s.endpoint_url or '').rstrip('/'), [])
                 bound_id = getattr(s, "endpoint_id", None)
@@ -489,8 +494,8 @@ def setup_session_routes(
                     "total_tokens": (s.total_input_tokens or 0) + (s.total_output_tokens or 0),
                     "total_cost_usd": s.total_cost_usd or 0.0,
                     "is_important": s.is_important or False,
-                    "created_at": s.created_at.isoformat() if s.created_at else None,
-                    "updated_at": s.updated_at.isoformat() if s.updated_at else None,
+                    "created_at": _utc_iso(s.created_at),
+                    "updated_at": _utc_iso(s.updated_at),
                     "last_message_at": last_message_at,
                     "has_documents": s.id in doc_session_ids,
                     "has_images": s.id in img_session_ids,

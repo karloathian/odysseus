@@ -6,6 +6,7 @@ import json
 import os
 import re
 import logging
+import time
 from datetime import datetime, timedelta
 from typing import List
 from urllib.parse import urljoin, urlsplit, quote
@@ -282,6 +283,28 @@ def _empty_result(url: str, error: str = "") -> dict:
     }
 
 
+_WIKIMEDIA_HOST_SUFFIXES = (
+    "wikipedia.org",
+    "wikimedia.org",
+    "wiktionary.org",
+    "wikidata.org",
+)
+_DEFAULT_WIKIMEDIA_USER_AGENT = (
+    "OdysseusAI/1.0 (https://github.com/odysseus-dev/odysseus; self-hosted-assistant)"
+)
+
+
+def _request_user_agent(url: str) -> str:
+    """Return a Wikimedia-compliant User-Agent for Wikimedia hosts, else default."""
+    hostname = (urlsplit(url).hostname or "").lower().rstrip(".")
+    if any(
+        hostname == suffix or hostname.endswith(f".{suffix}")
+        for suffix in _WIKIMEDIA_HOST_SUFFIXES
+    ):
+        return os.environ.get("WEB_FETCH_WIKIMEDIA_USER_AGENT") or _DEFAULT_WIKIMEDIA_USER_AGENT
+    return WEB_FETCH_USER_AGENT
+
+
 # ----------------------------------------------------------------------
 # Main content fetcher
 # ----------------------------------------------------------------------
@@ -320,16 +343,36 @@ def fetch_webpage_content(url: str, timeout: int = 5, retry_attempt: int = 0,
     # Fetch
     try:
         headers = {
-            "User-Agent": WEB_FETCH_USER_AGENT,
+            "User-Agent": _request_user_agent(url),
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "en-US,en;q=0.5",
             "Connection": "keep-alive",
         }
-        response = _get_public_url(url, headers=headers, timeout=timeout,
-                                   max_bytes=effective_cap)
-
-        if response.status_code == 429:
-            raise RateLimitError(f"Rate limit hit for {url} (attempt {retry_attempt})")
+        attempt = retry_attempt
+        max_retries = 1
+        for retry_idx in range(max_retries + 1):
+            response = _get_public_url(url, headers=headers, timeout=timeout,
+                                       max_bytes=effective_cap)
+            if response.status_code != 429:
+                break
+            if retry_idx < max_retries:
+                retry_after_raw = response.headers.get("Retry-After")
+                delay = 0.5
+                if retry_after_raw is not None:
+                    try:
+                        parsed_delay = float(retry_after_raw.strip())
+                    except ValueError:
+                        parsed_delay = None
+                    if parsed_delay is not None and parsed_delay == parsed_delay:
+                        if parsed_delay > 5:
+                            raise RateLimitError(
+                                f"Rate limit hit for {url} (attempt {attempt})"
+                            )
+                        delay = min(max(parsed_delay, 0.0), 2.0)
+                time.sleep(delay)
+                attempt += 1
+            else:
+                raise RateLimitError(f"Rate limit hit for {url} (attempt {attempt})")
 
         response.raise_for_status()
     except BodyTooLargeError as e:
