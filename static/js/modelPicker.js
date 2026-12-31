@@ -646,9 +646,10 @@ function _initModelPickerDropdown() {
     }
 
     // Provider / endpoint groups with collapsible sections.
-    const rest = all.filter(m => !shown.has(_pickerModelKey(m)));
+    // Keep favorited and recent models visible in their original groups too
+    // (matching the sidebar Models view) so local models never appear to vanish.
     const groups = new Map();
-    rest.forEach(m => {
+    all.forEach(m => {
       const key = _providerGroupKey(m);
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(m);
@@ -974,9 +975,25 @@ export function updateModelPicker() {
   } catch (_) {}
   const provider = addressLabel ? detectedProvider : routeName;
   if (modelId && provider) displayName = `${provider} · ${displayName}`;
+  const isModelUnavailable = Boolean(
+    modelId &&
+    routeItems.length > 0 &&
+    !candidates.some(item => !item.offline && (
+      selectedId ? item.endpoint_id === selectedId
+      : (selectedUrl ? normalizeRouteUrl(item.url) === normalizeRouteUrl(selectedUrl) : true)
+    ))
+  );
+  if (isModelUnavailable) displayName = `${displayName} (unavailable)`;
   // Keep route details and the full model ID available without putting raw
   // local addresses in the compact picker label.
-  label.title = modelId ? [...new Set([modelId, routeName, endpointUrl].filter(Boolean))].join(' · ') : '';
+  label.title = modelId
+    ? [...new Set([
+        modelId,
+        routeName,
+        endpointUrl,
+        isModelUnavailable ? 'Model is not available on the selected endpoint' : '',
+      ].filter(Boolean))].join(' · ')
+    : '';
   const logo = modelId ? providerLogo(modelId) : null;
   if (logo) {
     label.innerHTML = '<span class="model-picker-logo">' + logo + '</span> ';
