@@ -1314,10 +1314,18 @@ async def stream_execution(options, profile):
                         recovered_failures += 1
                         failed = ExactOperation.normalize(approved_block.tool_type, approved_block.content)
                         previous_failed_batch = ((failed.tool, failed.input),)
-                        status = (' failed without changing its targets, confirmed by comparing them before '
-                                  'and after dispatch. It was not retried and its approval is spent. Correct '
-                                  'the operation from the reported error if it is still needed; a corrected '
-                                  'operation is a new proposal that requires its own approval.')
+                        if web_fetch_no_effect:
+                            status = (
+                                ' failed without modifying any targets (read-only fetch). '
+                                'It was not retried and its approval is spent. Do not repeat the same blocked request; '
+                                'switch to another source or correct the operation from the reported error if it is still needed '
+                                '(a corrected operation is a new proposal that requires its own approval).'
+                            )
+                        else:
+                            status = (' failed without changing its targets, confirmed by comparing them before '
+                                      'and after dispatch. It was not retried and its approval is spent. Correct '
+                                      'the operation from the reported error if it is still needed; a corrected '
+                                      'operation is a new proposal that requires its own approval.')
                     else:
                         state.required_succeeded.add(canonical_tool(approved_block.tool_type))
                         external_effect = any(

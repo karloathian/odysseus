@@ -305,6 +305,43 @@ def _request_user_agent(url: str) -> str:
     return WEB_FETCH_USER_AGENT
 
 
+_CHALLENGE_TITLES = frozenset({
+    "client challenge",
+    "just a moment",
+    "security verification",
+    "verify you are human",
+})
+_CHALLENGE_BODY_RE = re.compile(
+    r"required part of this site|verify (?:that )?you are human|checking your browser"
+    r"|enable javascript|security verification|performing security|challenges\.cloudflare\.com",
+    re.I,
+)
+
+
+def _is_bot_challenge_response(response) -> bool:
+    """Return True when an HTTP 403 response looks like a bot/JS challenge page."""
+    raw_headers = getattr(response, "headers", None) or {}
+    headers = {str(k).lower(): str(v) for k, v in raw_headers.items()}
+    if headers.get("cf-mitigated", "").strip().lower() == "challenge":
+        return True
+
+    body = getattr(response, "text", None) or ""
+    body_lower = body.lower()
+    if "cloudflare" in headers.get("server", "").lower():
+        if "<title>just a moment" in body_lower or "challenges.cloudflare.com" in body_lower:
+            return True
+
+    content_type = headers.get("content-type", "").lower()
+    if "html" in content_type and len(body) < 20000:
+        title_match = re.search(r"<title[^>]*>(.*?)</title>", body, re.I | re.S)
+        if title_match:
+            title_norm = re.sub(r"\s+", " ", title_match.group(1)).strip().lower().rstrip(".!")
+            if title_norm in _CHALLENGE_TITLES and _CHALLENGE_BODY_RE.search(body):
+                return True
+
+    return False
+
+
 # ----------------------------------------------------------------------
 # Main content fetcher
 # ----------------------------------------------------------------------
@@ -373,6 +410,17 @@ def fetch_webpage_content(url: str, timeout: int = 5, retry_attempt: int = 0,
                 attempt += 1
             else:
                 raise RateLimitError(f"Rate limit hit for {url} (attempt {attempt})")
+
+        if response.status_code == 403 and _is_bot_challenge_response(response):
+            error_logger.warning(f"HTTP 403 bot/JS challenge fetching {url}")
+            return {
+                **_empty_result(
+                    url,
+                    f"HTTP 403 (bot/JS challenge): {url} is protected by a bot challenge and cannot be fetched directly. "
+                    "Do not retry this URL; switch to another authoritative source from search results.",
+                ),
+                "error_kind": "access_challenge",
+            }
 
         response.raise_for_status()
     except BodyTooLargeError as e:

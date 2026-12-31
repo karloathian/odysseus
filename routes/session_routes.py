@@ -26,6 +26,12 @@ from src.upload_handler import reserve_message_upload_references
 from src.tool_approval_scopes import sanitize_client_message_metadata
 
 
+def _utc_iso(dt):
+    if dt is None:
+        return None
+    return dt.isoformat() if dt.tzinfo is not None else dt.isoformat() + "Z"
+
+
 def _sanitize_export_filename(name: str) -> str:
     """Return a conservative filename safe for Content-Disposition."""
     name = name if isinstance(name, str) else ""
@@ -452,10 +458,6 @@ def setup_session_routes(
             for endpoint in endpoint_query.all():
                 route_url = build_chat_url(normalize_base(endpoint.base_url or '')).rstrip('/')
                 endpoint_routes.setdefault(route_url, []).append(endpoint)
-            def _utc_iso(dt):
-                if dt is None:
-                    return None
-                return dt.isoformat() if dt.tzinfo is not None else dt.isoformat() + "Z"
 
             sessions = []
             for s in rows:
@@ -1122,8 +1124,8 @@ def setup_session_routes(
                     "model": s.model,
                     "thinking_mode": s.thinking_mode or "off",
                     "message_count": s.message_count or 0,
-                    "created_at": s.created_at.isoformat() if s.created_at else None,
-                    "updated_at": s.updated_at.isoformat() if s.updated_at else None,
+                    "created_at": _utc_iso(s.created_at),
+                    "updated_at": _utc_iso(s.updated_at),
                     "is_important": s.is_important,
                 })
             return {"sessions": sessions, "total": total}

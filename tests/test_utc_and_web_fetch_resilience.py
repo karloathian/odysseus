@@ -156,6 +156,224 @@ class TestSessionRoutesUseUtcIso(unittest.TestCase):
                 f"Expected _utc_iso(s.{expected_field}) in last_message_at fallback",
             )
 
+    def test_utc_iso_defined_at_module_level(self):
+        tree = _parse_session_routes()
+        top_level_names = {
+            node.name for node in tree.body if isinstance(node, ast.FunctionDef)
+        }
+        self.assertIn("_utc_iso", top_level_names)
+        list_sessions = _find_function(tree, "list_sessions")
+        nested_names = {
+            node.name for node in ast.walk(list_sessions) if isinstance(node, ast.FunctionDef)
+        }
+        self.assertNotIn("_utc_iso", nested_names)
+
+    def test_list_archived_sessions_uses_utc_iso(self):
+        tree = _parse_session_routes()
+        archived = _find_function(tree, "list_archived_sessions")
+        target_fields = {"created_at", "updated_at"}
+        bare_isoformat_hits = []
+        for node in ast.walk(archived):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "isoformat"
+                and isinstance(node.func.value, ast.Attribute)
+                and node.func.value.attr in target_fields
+            ):
+                bare_isoformat_hits.append((node.lineno, node.func.value.attr))
+        self.assertEqual(
+            bare_isoformat_hits,
+            [],
+            f"Found bare .isoformat() calls in list_archived_sessions: {bare_isoformat_hits}",
+        )
+
+        session_dict = None
+        for node in ast.walk(archived):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "append"
+                and len(node.args) == 1
+                and isinstance(node.args[0], ast.Dict)
+            ):
+                keys = {k.value for k in node.args[0].keys if isinstance(k, ast.Constant)}
+                if target_fields.issubset(keys):
+                    session_dict = {
+                        k.value: v
+                        for k, v in zip(node.args[0].keys, node.args[0].values)
+                        if isinstance(k, ast.Constant)
+                    }
+                    break
+        self.assertIsNotNone(session_dict, "Could not locate session dict in list_archived_sessions")
+        self.assertTrue(_is_utc_iso_call(session_dict["created_at"], "created_at"))
+        self.assertTrue(_is_utc_iso_call(session_dict["updated_at"], "updated_at"))
+
+
+class TestBotChallenge403(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import logging
+        import re
+        import tempfile
+        import types
+        from datetime import datetime, timedelta
+
+        path = REPO_ROOT / "services" / "search" / "content.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        want_assigns = {"_CHALLENGE_TITLES", "_CHALLENGE_BODY_RE"}
+        want_funcs = {"_empty_result", "_is_bot_challenge_response", "fetch_webpage_content"}
+        nodes = [
+            n for n in tree.body
+            if (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in want_assigns for t in n.targets))
+            or (isinstance(n, ast.FunctionDef) and n.name in want_funcs)
+        ]
+
+        class _FakeHTTPStatusError(Exception):
+            def __init__(self, msg, response):
+                super().__init__(msg)
+                self.response = response
+
+        class _FakeRequestError(Exception):
+            pass
+
+        class _FakeRateLimitError(Exception):
+            pass
+
+        class _FakeBodyTooLargeError(Exception):
+            pass
+
+        fake_httpx = types.SimpleNamespace(
+            HTTPStatusError=_FakeHTTPStatusError,
+            RequestError=_FakeRequestError,
+        )
+        cls._fake_http_status_error = _FakeHTTPStatusError
+        cls._tmp_dir = tempfile.TemporaryDirectory()
+        cls.cache_dir = Path(cls._tmp_dir.name)
+        cls.cache_writes = []
+
+        def _fake_cache_result(*args, **kwargs):
+            cls.cache_writes.append((args, kwargs))
+
+        ns = {
+            "re": re,
+            "json": __import__("json"),
+            "os": __import__("os"),
+            "time": __import__("time"),
+            "datetime": datetime,
+            "timedelta": timedelta,
+            "logger": logging.getLogger("test.content"),
+            "error_logger": logging.getLogger("test.content.error"),
+            "httpx": fake_httpx,
+            "RateLimitError": _FakeRateLimitError,
+            "BodyTooLargeError": _FakeBodyTooLargeError,
+            "WEB_FETCH_SOFT_MAX_BYTES": 1_000_000,
+            "WEB_FETCH_HARD_MAX_BYTES": 5_000_000,
+            "CONTENT_CACHE_DIR": cls.cache_dir,
+            "content_cache_index": {},
+            "generate_cache_key": lambda s: "testkey",
+            "_request_user_agent": lambda url: "TestUA/1.0",
+            "_cache_result": _fake_cache_result,
+        }
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"), ns)
+        cls._ns = ns
+        cls.fetch_webpage_content = staticmethod(ns["fetch_webpage_content"])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp_dir.cleanup()
+
+    def setUp(self):
+        self.__class__.cache_writes.clear()
+
+    def _make_response(self, status_code, headers, text):
+        error_cls = self._fake_http_status_error
+
+        class _FakeResponse:
+            def __init__(self):
+                self.status_code = status_code
+                self.headers = headers
+                self.text = text
+                self.content = text.encode("utf-8")
+
+            def raise_for_status(self):
+                if self.status_code >= 400:
+                    raise error_cls(f"Client error '{self.status_code}'", self)
+
+        return _FakeResponse()
+
+    def test_403_cf_mitigated_challenge_returns_access_challenge(self):
+        url = "https://example.com/protected"
+        self._ns["_get_public_url"] = lambda *a, **kw: self._make_response(
+            403, {"CF-Mitigated": "challenge", "Content-Type": "text/html"}, "<html></html>"
+        )
+        result = self.fetch_webpage_content(url)
+        self.assertFalse(result["success"])
+        self.assertEqual(result.get("error_kind"), "access_challenge")
+        self.assertIn("Do not retry this URL", result["error"])
+        self.assertEqual(self.__class__.cache_writes, [])
+
+    def test_403_cloudflare_just_a_moment_without_cf_mitigated(self):
+        url = "https://example.com/cf"
+        self._ns["_get_public_url"] = lambda *a, **kw: self._make_response(
+            403,
+            {"Server": "cloudflare", "Content-Type": "text/html"},
+            "<html><head><title>Just a moment...</title></head><body>Checking</body></html>",
+        )
+        result = self.fetch_webpage_content(url)
+        self.assertFalse(result["success"])
+        self.assertEqual(result.get("error_kind"), "access_challenge")
+        self.assertEqual(self.__class__.cache_writes, [])
+
+    def test_403_generic_non_challenge_keeps_plain_http_403(self):
+        url = "https://example.com/forbidden"
+        self._ns["_get_public_url"] = lambda *a, **kw: self._make_response(
+            403,
+            {"Server": "nginx", "Content-Type": "text/html"},
+            "<html><head><title>403 Forbidden</title></head><body>Access denied.</body></html>",
+        )
+        result = self.fetch_webpage_content(url)
+        self.assertFalse(result["success"])
+        self.assertNotEqual(result.get("error_kind"), "access_challenge")
+        self.assertTrue(result["error"].startswith("HTTP 403:"))
+
+
+class TestCanonicalEngineWebFetchNoEffectStatus(unittest.TestCase):
+    def test_web_fetch_no_effect_status_wording(self):
+        path = REPO_ROOT / "src" / "agent_runtime" / "canonical_engine.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        target_if = None
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.If)
+                and isinstance(node.test, ast.Name)
+                and node.test.id == "web_fetch_no_effect"
+            ):
+                target_if = node
+                break
+        self.assertIsNotNone(target_if, "Expected `if web_fetch_no_effect:` branch in canonical_engine.py")
+
+        def _extract_status_str(stmts):
+            for stmt in stmts:
+                if (
+                    isinstance(stmt, ast.Assign)
+                    and len(stmt.targets) == 1
+                    and isinstance(stmt.targets[0], ast.Name)
+                    and stmt.targets[0].id == "status"
+                    and isinstance(stmt.value, ast.Constant)
+                    and isinstance(stmt.value.value, str)
+                ):
+                    return stmt.value.value
+            return None
+
+        wf_status = _extract_status_str(target_if.body)
+        default_status = _extract_status_str(target_if.orelse)
+        self.assertIsNotNone(wf_status)
+        self.assertIsNotNone(default_status)
+        self.assertIn("read-only fetch", wf_status)
+        self.assertNotIn("confirmed by comparing them before and after dispatch", wf_status)
+        self.assertIn("confirmed by comparing them before and after dispatch", default_status)
+
 
 class TestRequestUserAgent(unittest.TestCase):
     @classmethod
