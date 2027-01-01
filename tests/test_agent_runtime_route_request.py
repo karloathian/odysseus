@@ -321,3 +321,111 @@ def test_unknown_context_does_not_collapse_when_tool_schema_exceeds_fallback_bud
     ]
     assert result[1]["content"] == "prior question"
     assert result[-1]["content"] == "tool result payload"
+
+
+def test_context_notes_tokens_accounted_separately_from_tool_schema_tokens(
+    model_window, monkeypatch
+):
+    from src import context_compactor
+    from src.model_context import estimate_tokens
+
+    windows = []
+    monkeypatch.setattr(
+        context_compactor,
+        "trim_for_context",
+        lambda messages, window, reserve_tokens: windows.append((window, reserve_tokens)) or list(messages),
+    )
+    options = dict(
+        last_user="the question",
+        context_length=4096,
+        max_tokens=512,
+        client_runtime_context=None,
+        route_context_lengths={},
+        get_setting=lambda key, default=None: default,
+        estimate_tokens=estimate_tokens,
+        message_text=lambda m: m.get("content", ""),
+    )
+    trim_route_request_messages(URL, MODEL, _conversation(), **options)
+    trim_route_request_messages(URL, MODEL, _conversation(), context_notes_tokens=0, **options)
+    trim_route_request_messages(URL, MODEL, _conversation(), context_notes_tokens=300, **options)
+    trim_route_request_messages(URL, MODEL, _conversation(), tool_schema_tokens=500, **options)
+    trim_route_request_messages(
+        URL, MODEL, _conversation(), tool_schema_tokens=500, context_notes_tokens=300, **options
+    )
+
+    assert windows[0] == windows[1]  # omitting context_notes_tokens matches 0
+    assert windows[0][0] - windows[2][0] == 300
+    assert windows[0][0] - windows[3][0] == 500
+    assert windows[0][0] - windows[4][0] == 800
+    assert all(reserve == windows[0][1] for _, reserve in windows)
+
+
+def test_auto_small_window_includes_context_notes_tokens_in_affordability(model_window):
+    from src.model_context import estimate_tokens
+
+    messages = [
+        dict(role="system", content="s" * 2200),
+        dict(role="user", content="the question"),
+        dict(role="assistant", content=None, tool_calls=[
+            dict(id="r", type="function", function=dict(name="read_file", arguments="{}"))]),
+        dict(role="tool", tool_call_id="r", content="basalt"),
+    ]
+
+    def project(notes_tokens=0, schema_tokens=1200):
+        return trim_route_request_messages(
+            URL, MODEL, messages, last_user="the question", context_length=4096,
+            max_tokens=1024, client_runtime_context=None, route_context_lengths={},
+            get_setting=lambda k, d: 6000 if k == "agent_input_token_budget" else d,
+            estimate_tokens=estimate_tokens, message_text=_text,
+            tool_schema_tokens=schema_tokens, context_notes_tokens=notes_tokens,
+        )
+
+    assert project(notes_tokens=0, schema_tokens=1200) == messages
+    assert project(notes_tokens=1200, schema_tokens=0) == messages
+    assert project(notes_tokens=1500, schema_tokens=1200) != messages
+
+
+def test_unknown_context_does_not_collapse_when_context_notes_exceed_fallback_budget(
+    model_window, monkeypatch
+):
+    from src import context_compactor
+    from src.model_context import estimate_tokens
+
+    model_window(0)
+    windows = []
+    orig_trim = context_compactor.trim_for_context
+
+    def spy_trim(messages, window, reserve_tokens):
+        windows.append((window, reserve_tokens))
+        return orig_trim(messages, window, reserve_tokens=reserve_tokens)
+
+    monkeypatch.setattr(context_compactor, "trim_for_context", spy_trim)
+
+    messages = [
+        {"role": "system", "content": "sys", "_protected": True},
+        {"role": "user", "content": "prior question"},
+        {"role": "assistant", "content": "prior answer"},
+        {"role": "user", "content": "the question"},
+    ]
+
+    result = trim_route_request_messages(
+        URL,
+        MODEL,
+        messages,
+        last_user="the question",
+        context_length=0,
+        max_tokens=1024,
+        client_runtime_context=None,
+        route_context_lengths={},
+        get_setting=lambda key, default=None: default,
+        estimate_tokens=estimate_tokens,
+        message_text=_text,
+        tool_schema_tokens=10000,
+        context_notes_tokens=10000,
+    )
+
+    assert len(windows) == 1
+    trim_window, reserve_tokens = windows[0]
+    assert trim_window >= 6000
+    assert reserve_tokens == 1024
+    assert [m["role"] for m in result] == ["system", "user", "assistant", "user"]

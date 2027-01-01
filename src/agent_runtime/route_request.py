@@ -91,6 +91,7 @@ def trim_route_request_messages(
     estimate_tokens: Callable[[Sequence[dict]], int],
     message_text: Callable[[dict], str],
     tool_schema_tokens: int = 0,
+    context_notes_tokens: int = 0,
 ) -> list[dict]:
     """Apply the candidate route's own context budget to its request."""
     try:
@@ -147,6 +148,16 @@ def trim_route_request_messages(
             budget_is_explicit,
             hard_max=hard_max,
         )
+        # Native schemas and scoped context notes share a known provider
+        # context with messages. Reserve their measured estimates before
+        # trimming optional conversation history.
+        # When the context window is unknown (candidate_context <= 0), the
+        # fallback budget is already a conservative message-only ceiling;
+        # subtracting them from it can clamp the budget to 1 and wipe all
+        # history and tool results.
+        schema_reserve = max(0, int(tool_schema_tokens)) if candidate_context > 0 else 0
+        notes_reserve = max(0, int(context_notes_tokens)) if candidate_context > 0 else 0
+        reserved_overhead = schema_reserve + notes_reserve
         if 0 < candidate_context <= 8192:
             # Small local servers often tokenize chat wrappers and tool
             # results much more generously than our rough estimator. Keep
@@ -165,19 +176,12 @@ def trim_route_request_messages(
                     and any(m.get("role") == "tool" for m in route_messages)):
                 available = (candidate_context - max_tokens - context_safety_margin(candidate_context)
                              - estimate_multimodal_image_tokens(route_messages))
-                if before_trim_tokens + tool_schema_tokens <= available:
+                if before_trim_tokens + reserved_overhead <= available:
                     conservative = max(conservative, available)
             effective_budget = min(effective_budget, conservative)
             reserve_tokens = max(reserve_tokens, 1024)
-        # Native schemas share a known provider context with messages. Reserve
-        # their measured estimate before trimming optional conversation history.
-        # When the context window is unknown (candidate_context <= 0), the
-        # fallback budget is already a conservative message-only ceiling;
-        # subtracting native tool schemas from it can clamp the budget to 1 and
-        # wipe all history and tool results.
-        schema_reserve = max(0, int(tool_schema_tokens)) if candidate_context > 0 else 0
-        effective_budget = max(1, effective_budget - schema_reserve)
-        message_context = max(1, candidate_context - schema_reserve) if candidate_context > 0 else 0
+        effective_budget = max(1, effective_budget - reserved_overhead)
+        message_context = max(1, candidate_context - reserved_overhead) if candidate_context > 0 else 0
         trim_window, reserve_tokens = compute_trim_context_window(
             effective_budget,
             message_context,
