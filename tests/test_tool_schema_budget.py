@@ -9,6 +9,7 @@ import pytest
 
 from src.agent_runtime.tool_schema_budget import compact_tool_schemas
 from src.generation_budget import estimate_tool_schema_tokens
+from tests.approval_security_helpers import security_admin  # noqa: F401
 
 
 def _json_bytes(schemas: Any) -> bytes:
@@ -59,6 +60,16 @@ def _verbose_schemas() -> list[dict[str, Any]]:
                                 "example fields are stripped."
                             ),
                             "example": "sample literal value",
+                        },
+                        "examples": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": (
+                                "Optional examples list parameter literally named examples. "
+                                "Must never be dropped from properties even though metadata "
+                                "examples fields are stripped."
+                            ),
+                            "examples": [["one", "two"]],
                         },
                         "filters": {
                             "type": "object",
@@ -230,10 +241,12 @@ def test_over_budget_tier1_compacts_descriptions_and_strips_examples():
     assert "examples" not in props["query"]
     assert "example" not in props["mode"]
     assert "examples" not in props["filters"]["properties"]["tags"]["items"]
-    # Literal parameter named "example" must remain in properties, while its
-    # own annotation key "example" is removed.
+    # Literal parameters named "example" / "examples" must remain in
+    # properties, while their own annotation keys are removed.
     assert "example" in props
     assert "example" not in props["example"]
+    assert "examples" in props
+    assert "examples" not in props["examples"]
     assert len(props["query"]["description"]) <= 80
 
     read_fn = compacted[1]["function"]
@@ -241,18 +254,243 @@ def test_over_budget_tier1_compacts_descriptions_and_strips_examples():
     assert "example" not in read_fn["parameters"]["properties"]["format"]["anyOf"][0]
 
 
-def test_canonical_engine_applies_compacted_schemas_to_native_and_textual_transports():
-    """Verify canonical_engine wires compact_tool_schemas before trimming and fitting."""
-    import ast
-    from pathlib import Path
-
-    source = Path("src/agent_runtime/canonical_engine.py").read_text(encoding="utf-8")
-    assert "compact_tool_schemas" in source
-    tree = ast.parse(source)
-    calls = [
-        node for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "compact_tool_schemas"
+def _verbose_read_file_schema() -> list[dict[str, Any]]:
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": "read_file",
+                "description": (
+                    "Read a local workspace file by path with optional line bounds. "
+                    "Returns numbered lines so subsequent edits can reference exact offsets.\n\n"
+                    "Example:\n"
+                    '  read_file(path="notes.md", offset=1, limit=50)\n'
+                    "Do not use this tool for HTTP URLs; use web_fetch instead."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "Relative or absolute path to the target local file inside the workspace.",
+                            "examples": ["docs/architecture.md", "src/app.py"],
+                        },
+                        "offset": {
+                            "type": "integer",
+                            "description": "Optional first line number (1-based) to begin reading from the target file.",
+                            "example": 1,
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": "Optional maximum number of lines to return from the requested offset.",
+                            "example": 50,
+                        },
+                    },
+                    "required": ["path"],
+                },
+            },
+        }
     ]
-    assert len(calls) >= 1
+
+
+def _setup_canonical_engine_options(
+    security_admin,
+    monkeypatch,
+    *,
+    model_context_window: int,
+    force_textual: bool = False,
+    fallbacks=None,
+):
+    from src.turn_contract import resolve_full_inventory_contract
+    from tests.test_canonical_execution_candidate import request
+
+    monkeypatch.setenv("ODYSSEUS_CANONICAL_ENGINE_CANDIDATE", "true")
+    extra: dict[str, Any] = {
+        "defer_context_shaping": True,
+        "client_runtime_context": {"model_context_window": model_context_window},
+        "force_textual_tool_transport": force_textual,
+    }
+    if fallbacks is not None:
+        extra["fallbacks"] = fallbacks
+        extra["fallback_statuses"] = {503}
+        extra["fallback_on_empty"] = False
+    options = request(security_admin, "main", **extra)
+    options["max_rounds"] = 1
+    options["turn_contract"] = resolve_full_inventory_contract(
+        schemas=_verbose_read_file_schema(),
+        policy=options["tool_policy"],
+    )
+    return options
+
+
+def _install_provider_and_spies(monkeypatch):
+    from src import llm_core
+    from src.agent_runtime import route_request, tool_schema_budget
+    from src import generation_budget
+    from tests.test_canonical_execution_candidate import DONE, event
+
+    state: dict[str, Any] = {
+        "order": [],
+        "compact_calls": [],
+        "trim_calls": [],
+        "fit_calls": [],
+        "provider_calls": [],
+        "prepared_requests": [],
+    }
+
+    real_compact = tool_schema_budget.compact_tool_schemas
+    real_trim = route_request.trim_route_request_messages
+    real_fit = generation_budget.fit_output_token_budget
+    real_stream_with_fallback = llm_core.stream_llm_with_fallback
+
+    def spy_compact(schemas, context_length, *args, **kwargs):
+        result = real_compact(schemas, context_length, *args, **kwargs)
+        state["order"].append("compact")
+        state["compact_calls"].append({
+            "input": schemas,
+            "context_length": context_length,
+            "output": result,
+        })
+        return result
+
+    def spy_trim(candidate_url, candidate_model, messages, *args, **kwargs):
+        state["order"].append("trim")
+        state["trim_calls"].append({
+            "tool_schema_tokens": kwargs.get("tool_schema_tokens"),
+            "messages": copy.deepcopy(messages),
+        })
+        return real_trim(candidate_url, candidate_model, messages, *args, **kwargs)
+
+    def spy_fit(requested, context_length, messages, tools=None, *args, **kwargs):
+        state["order"].append("fit")
+        state["fit_calls"].append({"tools": tools, "context_length": context_length})
+        return real_fit(requested, context_length, messages, tools, *args, **kwargs)
+
+    async def fake_stream_llm(*args, **kwargs):
+        captured = copy.deepcopy(kwargs)
+        if "messages" not in captured and len(args) >= 3:
+            captured["messages"] = copy.deepcopy(args[2])
+        state["provider_calls"].append(captured)
+        yield event({"delta": "ok"})
+        yield DONE
+
+    def spy_stream_with_fallback(candidates, messages, **kwargs):
+        factory = kwargs.get("candidate_request_factory")
+        if factory is not None:
+            orig_factory = factory
+
+            def wrapped_factory(index, url, model, headers):
+                prepared = orig_factory(index, url, model, headers)
+                state["prepared_requests"].append(prepared)
+                return prepared
+
+            kwargs["candidate_request_factory"] = wrapped_factory
+        return real_stream_with_fallback(candidates, messages, **kwargs)
+
+    monkeypatch.setattr(tool_schema_budget, "compact_tool_schemas", spy_compact)
+    monkeypatch.setattr(route_request, "trim_route_request_messages", spy_trim)
+    monkeypatch.setattr(generation_budget, "fit_output_token_budget", spy_fit)
+    monkeypatch.setattr(llm_core, "stream_llm", fake_stream_llm)
+    monkeypatch.setattr(llm_core, "stream_llm_with_fallback", spy_stream_with_fallback)
+    return state
+
+
+async def test_canonical_engine_under_budget_omits_tools_override_and_preserves_bytes(
+    monkeypatch, security_admin
+):
+    from tests.test_canonical_execution_candidate import run
+
+    state = _install_provider_and_spies(monkeypatch)
+    options = _setup_canonical_engine_options(
+        security_admin,
+        monkeypatch,
+        model_context_window=200_000,
+        fallbacks=[("http://alternate.invalid", "alternate-model", {})],
+    )
+
+    await run(options)
+
+    assert len(state["compact_calls"]) >= 1
+    original_schemas = state["compact_calls"][0]["input"]
+    assert original_schemas, "expected offered tool schemas"
+    assert state["compact_calls"][0]["output"] is original_schemas
+    assert state["prepared_requests"], "expected candidate_request_factory to run"
+    assert "tools" not in state["prepared_requests"][0]["kwargs"]
+
+    provider_tools = state["provider_calls"][0]["tools"]
+    assert _json_bytes(provider_tools) == _json_bytes(original_schemas)
+    assert state["trim_calls"][0]["tool_schema_tokens"] == estimate_tool_schema_tokens(
+        original_schemas
+    )
+    assert _json_bytes(state["fit_calls"][0]["tools"]) == _json_bytes(original_schemas)
+
+
+async def test_canonical_engine_over_budget_native_compacts_before_trim_and_fit(
+    monkeypatch, security_admin
+):
+    from tests.test_canonical_execution_candidate import run
+
+    state = _install_provider_and_spies(monkeypatch)
+    # Use a small context window so the verbose read_file schema exceeds 40%.
+    options = _setup_canonical_engine_options(
+        security_admin,
+        monkeypatch,
+        model_context_window=200,
+    )
+
+    await run(options)
+
+    assert state["order"][:3] == ["compact", "trim", "fit"]
+    compact_call = state["compact_calls"][0]
+    original_schemas = compact_call["input"]
+    compacted_schemas = compact_call["output"]
+    assert compacted_schemas is not original_schemas
+
+    original_tokens = estimate_tool_schema_tokens(original_schemas)
+    compacted_tokens = estimate_tool_schema_tokens(compacted_schemas)
+    assert compacted_tokens < original_tokens
+
+    assert state["trim_calls"][0]["tool_schema_tokens"] == compacted_tokens
+    assert _json_bytes(state["fit_calls"][0]["tools"]) == _json_bytes(compacted_schemas)
+    assert _json_bytes(state["provider_calls"][0]["tools"]) == _json_bytes(compacted_schemas)
+
+
+async def test_canonical_engine_over_budget_textual_embeds_compacted_schemas_without_native_tools(
+    monkeypatch, security_admin
+):
+    from tests.test_canonical_execution_candidate import run
+
+    state = _install_provider_and_spies(monkeypatch)
+    options = _setup_canonical_engine_options(
+        security_admin,
+        monkeypatch,
+        model_context_window=200,
+        force_textual=True,
+        fallbacks=[("http://alternate.invalid", "alternate-model", {})],
+    )
+
+    await run(options)
+
+    assert state["order"][:3] == ["compact", "trim", "fit"]
+    compact_call = state["compact_calls"][0]
+    original_schemas = compact_call["input"]
+    compacted_schemas = compact_call["output"]
+    assert compacted_schemas is not original_schemas
+
+    prepared = state["prepared_requests"][0]
+    assert "tools" not in prepared["kwargs"]
+
+    provider_call = state["provider_calls"][0]
+    assert provider_call["tools"] is None
+    # Verify the exact full compacted JSON was embedded into messages[0]
+    # before trim_route_request_messages ran (at model_context_window=200 the
+    # trimmer subsequently truncates the tail of the system prompt).
+    pre_trim_system = state["trim_calls"][0]["messages"][0]["content"]
+    compacted_json = json.dumps(compacted_schemas, ensure_ascii=False, separators=(",", ":"))
+    original_json = json.dumps(original_schemas, ensure_ascii=False, separators=(",", ":"))
+    assert f"\nOffered tool schemas: {compacted_json}" in pre_trim_system
+    assert original_json not in pre_trim_system
+
+    provider_system = provider_call["messages"][0]["content"]
+    assert "\nOffered tool schemas: " in provider_system
+    assert original_json not in provider_system
