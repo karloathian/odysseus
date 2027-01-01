@@ -35,6 +35,7 @@ export const THEMES = {
   blueprint:  { bg:'#10263b', fg:'#e8f1f5', panel:'#091a29', border:'#48758d', red:'#e6b84a' },
   monolith:   { bg:'#202020', fg:'#d8d8d2', panel:'#121212', border:'#50504b', red:'#b6e05c' },
   yoyo:       { bg:'#211f23', fg:'#dfdbd7', panel:'#141415', border:'#3e5146', red:'#e09d6c' },
+  matrix:     { bg:'#030804', fg:'#c8f7d0', panel:'#061108', border:'#163a1e', red:'#00ff41' },
 };
 
 const DEFAULT_THEME = 'dark';
@@ -77,6 +78,7 @@ const THEME_DEFAULT_PATTERN = {
   blueprint:  'dots',
   monolith:   'perlin-flow',
   yoyo:       'ascii-fireflies',
+  matrix:     'matrix-rain',
 };
 
 // Default effect colors for specific themes (overrides --fg)
@@ -91,6 +93,7 @@ const THEME_DEFAULT_EFFECT_COLOR = {
   blueprint:  '#e6b84a',
   monolith:   '#b6e05c',
   yoyo:       '#b8e6c1',
+  matrix:     '#00ff41',
 };
 
 // Default effect intensity (0..1) per theme. Any theme not listed defaults to 1.
@@ -100,6 +103,7 @@ const THEME_DEFAULT_INTENSITY = {
   terminal:   0.8,
   yoyo:       0.8,
   organs:     0.75,
+  matrix:     0.75,
 };
 
 const THEME_DEFAULT_SIZE = {
@@ -498,11 +502,13 @@ const _BG_CLASSES = ['bg-pattern-dots',
   'bg-pattern-synapse', 'bg-pattern-rain', 'bg-pattern-constellations',
   'bg-pattern-perlin-flow',
   'bg-pattern-petals', 'bg-pattern-sparkles', 'bg-pattern-embers',
-  'bg-pattern-starfield-depth', 'bg-pattern-ascii-fireflies'];
+  'bg-pattern-starfield-depth', 'bg-pattern-ascii-fireflies',
+  'bg-pattern-matrix-rain'];
 const _CANVAS_PATTERNS = { synapse: _initSynapse, rain: _initRain, constellations: _initConstellations,
   'perlin-flow': _initPerlinFlow,
   petals: _initPetals, sparkles: _initSparkles, embers: _initEmbers,
-  'starfield-depth': _initStarfieldDepth, 'ascii-fireflies': _initAsciiFireflies };
+  'starfield-depth': _initStarfieldDepth, 'ascii-fireflies': _initAsciiFireflies,
+  'matrix-rain': _initMatrixRain };
 
 export function applyBgEffectColor(color) {
   document.documentElement.style.setProperty('--bg-effect-color', color || '');
@@ -551,7 +557,7 @@ export function applyBgPattern(pattern) {
   const p = pattern || 'none';
   document.body.classList.remove(..._BG_CLASSES);
   // Clean up any canvas backgrounds
-  document.querySelectorAll('#synapse-canvas, #rain-canvas, #constellations-canvas, #perlin-flow-canvas, #petals-canvas, #sparkles-canvas, #embers-canvas, #starfield-depth-canvas, #ascii-fireflies-background').forEach(c => c.remove());
+  document.querySelectorAll('#synapse-canvas, #rain-canvas, #constellations-canvas, #perlin-flow-canvas, #petals-canvas, #sparkles-canvas, #embers-canvas, #starfield-depth-canvas, #ascii-fireflies-background, #matrix-rain-canvas').forEach(c => c.remove());
   if (p !== 'none') document.body.classList.add('bg-pattern-' + p);
   if (_CANVAS_PATTERNS[p]) _CANVAS_PATTERNS[p]();
   // Hide sliders that do nothing on static patterns.
@@ -2146,13 +2152,23 @@ function _initAsciiFireflies() {
   const ramp = ' .,:;irsXA253hMHGS#9B&@';
   let columns = 0, rows = 0, flies = [], tick = 0, lastRender = 0;
   const resize = () => {
+    const style = getComputedStyle(output);
+    const padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+    const padY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+    const fontSize = parseFloat(style.fontSize) || 12;
+    const lineHeight = parseFloat(style.lineHeight) || fontSize;
     const metrics = document.createElement('span');
-    metrics.style.cssText = 'position:fixed;visibility:hidden;font:12px ui-monospace';
-    metrics.textContent = 'M'; document.body.append(metrics);
-    const charWidth = metrics.getBoundingClientRect().width || 7;
+    metrics.style.cssText = 'position:fixed;visibility:hidden;white-space:pre;pointer-events:none;';
+    metrics.style.fontFamily = style.fontFamily;
+    metrics.style.fontSize = style.fontSize;
+    metrics.style.fontWeight = style.fontWeight;
+    metrics.style.letterSpacing = style.letterSpacing;
+    metrics.textContent = 'M'.repeat(20);
+    document.body.append(metrics);
+    const charWidth = (metrics.getBoundingClientRect().width / 20) || 7;
     metrics.remove();
-    columns = Math.max(40, Math.floor((window.innerWidth - 32) / charWidth));
-    rows = Math.max(18, Math.floor((window.innerHeight - 28) / 12));
+    columns = Math.max(40, Math.floor((window.innerWidth - padX) / charWidth));
+    rows = Math.max(18, Math.floor((window.innerHeight - padY) / lineHeight));
     source.width = columns * 2; source.height = rows * 2;
     flies = Array.from({ length: Math.min(135, Math.floor(columns * rows * 0.08)) }, (_, index) => {
       const depth = index < Math.min(90, Math.floor(columns * rows * 0.055)) ? Math.random() * 0.32 : 0.32 + Math.random() * 0.68;
@@ -2204,6 +2220,148 @@ function _initAsciiFireflies() {
     output.textContent = lines.join('\n');
   };
   requestAnimationFrame(draw);
+}
+
+// ── Matrix Rain — falling katakana / alphanumeric glyph streams ──
+function _initMatrixRain() {
+  if (document.getElementById('matrix-rain-canvas')) return;
+  const canvas = document.createElement('canvas');
+  canvas.id = 'matrix-rain-canvas';
+  canvas.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:0;';
+  canvas.setAttribute('aria-hidden', 'true');
+  document.body.prepend(canvas);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) { canvas.remove(); return; }
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const CHARS = 'ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+-=*<>:$#@%&?';
+  const BASE_FONT = 14;
+  let W = 0, H = 0, fontSize = BASE_FONT, colWidth = BASE_FONT, rows = 0, columns = [];
+
+  function randomChar() {
+    return CHARS[Math.floor(Math.random() * CHARS.length)];
+  }
+
+  function resetColumn(col, stagger) {
+    const length = 8 + Math.floor(Math.random() * 20);
+    col.length = length;
+    col.head = stagger ? -Math.random() * (rows + length) : -Math.random() * 8;
+    col.speed = 0.09 + Math.random() * 0.22;
+    col.delay = stagger ? 0 : Math.random() * 18;
+    return col;
+  }
+
+  function makeColumn(stagger) {
+    const col = resetColumn({}, stagger);
+    const needed = Math.max(rows + 2, col.length + 2);
+    col.glyphs = Array.from({ length: needed }, randomChar);
+    return col;
+  }
+
+  function computeFontSize(rootStyle) {
+    const raw = parseFloat(rootStyle.getPropertyValue('--bg-effect-size'));
+    const sizeMult = Math.max(0.5, Math.min(2.5, isNaN(raw) ? 1 : raw));
+    return Math.max(12, Math.min(36, Math.round(BASE_FONT * sizeMult)));
+  }
+
+  function rebuildColumns(rootStyle) {
+    fontSize = computeFontSize(rootStyle || getComputedStyle(document.documentElement));
+    const colCount = Math.max(1, Math.min(240, Math.ceil(W / fontSize)));
+    colWidth = W / colCount;
+    rows = Math.max(1, Math.ceil(H / fontSize));
+    columns = Array.from({ length: colCount }, () => makeColumn(true));
+  }
+
+  function resize() {
+    W = window.innerWidth; H = window.innerHeight;
+    canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    rebuildColumns();
+  }
+  resize();
+  const _onResize = () => {
+    if (!canvas.isConnected || !document.body.classList.contains('bg-pattern-matrix-rain')) {
+      window.removeEventListener('resize', _onResize);
+      return;
+    }
+    resize();
+  };
+  window.addEventListener('resize', _onResize);
+
+  function draw(k, paint) {
+    if (!canvas.isConnected || !document.body.classList.contains('bg-pattern-matrix-rain')) {
+      window.removeEventListener('resize', _onResize);
+      canvas.remove();
+      return;
+    }
+    const rootStyle = getComputedStyle(document.documentElement);
+    const targetFont = computeFontSize(rootStyle);
+    if (targetFont !== fontSize) rebuildColumns(rootStyle);
+
+    const rawSpeed = parseFloat(rootStyle.getPropertyValue('--bg-effect-speed'));
+    const speedMult = (isNaN(rawSpeed) ? 1 : rawSpeed) * k;
+    const baseColor = rootStyle.getPropertyValue('--bg-effect-color').trim()
+      || rootStyle.getPropertyValue('--fg').trim()
+      || '#00ff41';
+    const { r, g, b } = hexToRgb(baseColor) || { r: 0, g: 255, b: 65 };
+    const headColor = `rgb(${Math.round(r + (255 - r) * 0.68)},${Math.round(g + (255 - g) * 0.68)},${Math.round(b + (255 - b) * 0.68)})`;
+    const trailColor = `rgb(${r},${g},${b})`;
+
+    for (let i = 0; i < columns.length; i++) {
+      const col = columns[i];
+      if (col.delay > 0) {
+        col.delay -= speedMult;
+        continue;
+      }
+      col.head += col.speed * speedMult;
+      const headRow = Math.floor(col.head);
+      if (headRow - col.length > rows) {
+        resetColumn(col, false);
+        continue;
+      }
+
+      // Occasional in-place glyph swap on visible trail characters
+      if (bgChance(0.08, k)) {
+        const swapRow = headRow - Math.floor(Math.random() * Math.min(col.length + 1, rows + 1));
+        if (swapRow >= 0) {
+          col.glyphs[swapRow % col.glyphs.length] = randomChar();
+        }
+      }
+    }
+
+    if (!paint) return;
+    ctx.clearRect(0, 0, W, H);
+    ctx.font = `${fontSize}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
+    ctx.textBaseline = 'top';
+
+    // Trail pass (single fillStyle)
+    ctx.fillStyle = trailColor;
+    for (let i = 0; i < columns.length; i++) {
+      const col = columns[i];
+      if (col.delay > 0) continue;
+      const headRow = Math.floor(col.head);
+      const x = i * colWidth;
+      for (let dist = 1; dist <= col.length; dist++) {
+        const row = headRow - dist;
+        if (row < 0 || row > rows) continue;
+        const fade = 1 - dist / (col.length + 1);
+        ctx.globalAlpha = 0.08 + fade * fade * 0.72;
+        ctx.fillText(col.glyphs[row % col.glyphs.length], x, row * fontSize);
+      }
+    }
+
+    // Lead-glyph pass (single fillStyle + globalAlpha)
+    ctx.fillStyle = headColor;
+    ctx.globalAlpha = 0.95;
+    for (let i = 0; i < columns.length; i++) {
+      const col = columns[i];
+      if (col.delay > 0) continue;
+      const headRow = Math.floor(col.head);
+      if (headRow < 0 || headRow > rows) continue;
+      ctx.fillText(col.glyphs[headRow % col.glyphs.length], i * colWidth, headRow * fontSize);
+    }
+    ctx.globalAlpha = 1;
+  }
+  runBgEffect(canvas, draw);
 }
 
 // ── Petals — gentle falling flower petals ──

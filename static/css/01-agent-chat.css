@@ -24,7 +24,7 @@
 /* Canvas-based effects — single source of truth for intensity */
 #synapse-canvas, #rain-canvas, #constellations-canvas,
 #perlin-flow-canvas, #petals-canvas, #sparkles-canvas,
-#embers-canvas, #starfield-depth-canvas, #ascii-fireflies-background {
+#embers-canvas, #starfield-depth-canvas, #ascii-fireflies-background, #matrix-rain-canvas {
   opacity: var(--bg-effect-intensity, 1);
 }
 
@@ -50,7 +50,8 @@ body.bg-pattern-sparkles {
   /* canvas-only backgrounds */
 }
 body.bg-pattern-starfield-depth,
-body.bg-pattern-ascii-fireflies {
+body.bg-pattern-ascii-fireflies,
+body.bg-pattern-matrix-rain {
   /* rendered by their fixed background layer */
 }
 #ascii-fireflies-background {
@@ -63,6 +64,10 @@ body.bg-pattern-ascii-fireflies {
   overflow: hidden;
   pointer-events: none;
   white-space: pre;
+  word-break: normal;
+  border: none;
+  border-radius: 0;
+  background: transparent !important;
   color: var(--bg-effect-color, var(--fg));
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 12px;

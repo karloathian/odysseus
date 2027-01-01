@@ -3,11 +3,11 @@ import re
 
 THEME_PRESETS = ('dark', 'light', 'midnight', 'cyberpunk', 'retrowave', 'forest',
                  'ocean', 'ume', 'terminal', 'organs', 'gpt', 'claude', 'cute',
-                 'eclipse', 'porcelain', 'arcade', 'blueprint', 'monolith', 'yoyo')
+                 'eclipse', 'porcelain', 'arcade', 'blueprint', 'monolith', 'yoyo', 'matrix')
 
 BACKGROUND_PATTERNS = ('none', 'dots', 'synapse', 'rain', 'constellations',
                        'perlin-flow', 'petals', 'sparkles', 'embers',
-                       'starfield-depth', 'ascii-fireflies')
+                       'starfield-depth', 'ascii-fireflies', 'matrix-rain')
 
 
 def normalize_theme_background(background, accent):
