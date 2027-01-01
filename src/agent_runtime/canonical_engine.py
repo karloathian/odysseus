@@ -957,8 +957,29 @@ async def stream_execution(options, profile):
             from src.agent_runtime.route_request import (
                 trim_route_request_messages,
             )
+            from src.agent_runtime.tool_schema_budget import compact_tool_schemas
 
+            offered_schemas = None if recovering_answer else round_schemas
             offered_transport = None if recovering_answer else transport_schemas
+            if d13 is None and offered_schemas:
+                schema_context = context_budget or 0
+                if defer_context:
+                    from src.model_context import budget_context_for_model
+
+                    schema_context = route_context_lengths.get((candidate_url, candidate_model))
+                    if schema_context is None:
+                        schema_context = budget_context_for_model(
+                            candidate_url, candidate_model, fallback=context_budget or 0,
+                        )
+                    try:
+                        runtime_ctx = int((options.get('client_runtime_context') or {}).get('model_context_window') or 0)
+                    except (AttributeError, TypeError, ValueError):
+                        runtime_ctx = 0
+                    if runtime_ctx > 0:
+                        schema_context = min(schema_context, runtime_ctx) if schema_context > 0 else runtime_ctx
+                offered_schemas = compact_tool_schemas(offered_schemas, schema_context)
+                if offered_transport is not None:
+                    offered_transport = offered_schemas
             if recovering_answer is AnswerRecovery.EMPTY_SOURCE_ANSWER:
                 prefix = dict(messages[0])
                 prefix['content'] += (
@@ -990,10 +1011,10 @@ async def stream_execution(options, profile):
             if approval_exchange is not None and context_budget and not defer_context:
                 reserved = max(0, int(options.get('max_tokens', 4096) or 0))
                 messages = trim_for_context(messages, max(1, int(context_budget) - reserved))
-            if options.get('force_textual_tool_transport') and not recovering_answer and round_schemas:
+            if options.get('force_textual_tool_transport') and not recovering_answer and offered_schemas:
                 prefix = dict(messages[0])
                 prefix['content'] += '\nOffered tool schemas: ' + json.dumps(
-                    round_schemas, ensure_ascii=False, separators=(',', ':'))
+                    offered_schemas, ensure_ascii=False, separators=(',', ':'))
                 messages = [prefix, *messages[1:]]
             if defer_context:
                 from src.generation_budget import estimate_tool_schema_tokens, fit_output_token_budget
@@ -1024,7 +1045,10 @@ async def stream_execution(options, profile):
                     requested_output_tokens, route_context_lengths.get((candidate_url, candidate_model), 0),
                     messages, offered_transport,
                 )
-            return {'messages': messages, 'kwargs': {'max_tokens': output_tokens}}
+            request_kwargs = {'max_tokens': output_tokens}
+            if offered_transport is not None and offered_transport is not transport_schemas:
+                request_kwargs['tools'] = offered_transport
+            return {'messages': messages, 'kwargs': request_kwargs}
 
         next_editor_revision = None
         editor_saved = False
@@ -1455,6 +1479,7 @@ async def stream_execution(options, profile):
                     route_fallbacks = options.get('fallbacks')
                     route_descriptors = options.get('candidate_route_descriptors')
                 sent_messages = {}
+                round_tools = None if recovering_answer else transport_schemas
                 if defer_context and route_fallbacks:
                     # The owned provider round invokes this for each selected
                     # route, always from the same untrimmed invocation history.
@@ -1470,6 +1495,7 @@ async def stream_execution(options, profile):
                     request = prepare_provider_request(route_url, route_model, history)
                     provider_messages = request['messages']
                     output_tokens = request['kwargs']['max_tokens']
+                    round_tools = request['kwargs'].get('tools', round_tools)
                 round_id = f"{invocation.journal_invocation_id}:round:{state.rounds}"
                 result = CandidateRound()
                 provider_round = None
@@ -1480,7 +1506,7 @@ async def stream_execution(options, profile):
                         url=route_url, model=route_model, messages=provider_messages,
                         headers=route_headers, temperature=temperature,
                         max_tokens=output_tokens,
-                        tools=None if recovering_answer else transport_schemas,
+                        tools=round_tools,
                         tool_choice_none=spec_answer_mode == 'tool_choice_none',
                         session_id=session_id, workload=options.get('workload', 'foreground'),
                         prompt_type=options.get('prompt_type'),
