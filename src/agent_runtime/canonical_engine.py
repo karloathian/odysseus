@@ -947,20 +947,29 @@ async def stream_execution(options, profile):
         native_transport = not options.get('force_textual_tool_transport') and spec_answer_mode != 'empty_menu'
         round_schemas = schemas
         transport_schemas = schemas if native_transport else None
+        activated_tools: set[str] = set()
+        round_tier2_by_candidate: dict[int, bool] = {}
 
         requested_output_tokens = options.get('max_tokens', 4096)
         recovering_answer = None
 
         approval_exchange = None
 
-        def prepare_provider_request(candidate_url, candidate_model, messages):
+        def prepare_provider_request(candidate_url, candidate_model, messages, *, candidate_index=0):
+            from src.agent_runtime.canonical_errors import ContextWindowTooSmallForToolsError
             from src.agent_runtime.route_request import (
                 trim_route_request_messages,
             )
-            from src.agent_runtime.tool_schema_budget import compact_tool_schemas
+            from src.agent_runtime.tool_schema_budget import (
+                DEFAULT_SCHEMA_BUDGET_RATIO,
+                apply_progressive_disclosure_if_needed,
+                compact_tool_schemas,
+            )
 
             offered_schemas = None if recovering_answer else round_schemas
             offered_transport = None if recovering_answer else transport_schemas
+            schema_compacted = False
+            tier2_applied = False
             if d13 is None and offered_schemas:
                 schema_context = context_budget or 0
                 if defer_context:
@@ -977,9 +986,20 @@ async def stream_execution(options, profile):
                         runtime_ctx = 0
                     if runtime_ctx > 0:
                         schema_context = min(schema_context, runtime_ctx) if schema_context > 0 else runtime_ctx
-                offered_schemas = compact_tool_schemas(offered_schemas, schema_context)
+                compacted_schemas = compact_tool_schemas(offered_schemas, schema_context)
+                schema_compacted = compacted_schemas is not offered_schemas
+                offered_schemas = compacted_schemas
+                if schema_compacted and schema_context > 0:
+                    offered_schemas, tier2_applied = apply_progressive_disclosure_if_needed(
+                        round_schemas,
+                        offered_schemas,
+                        schema_context,
+                        activated_tools=activated_tools,
+                        budget_ratio=DEFAULT_SCHEMA_BUDGET_RATIO,
+                    )
                 if offered_transport is not None:
                     offered_transport = offered_schemas
+            round_tier2_by_candidate[candidate_index] = tier2_applied
             if recovering_answer is AnswerRecovery.EMPTY_SOURCE_ANSWER:
                 prefix = dict(messages[0])
                 prefix['content'] += (
@@ -1021,17 +1041,29 @@ async def stream_execution(options, profile):
                 from src.model_context import estimate_tokens
                 from src.settings import get_setting
 
-                messages = trim_route_request_messages(
-                    candidate_url, candidate_model, messages,
-                    last_user=last_user, context_length=context_budget or 0,
-                    max_tokens=requested_output_tokens,
-                    client_runtime_context=options.get('client_runtime_context'),
-                    route_context_lengths=route_context_lengths,
-                    get_setting=get_setting, estimate_tokens=estimate_tokens,
-                    message_text=message_content_text,
-                    tool_schema_tokens=estimate_tool_schema_tokens(offered_transport),
-                    context_notes_tokens=estimate_tokens(context_notes) if context_notes else 0,
-                )
+                try:
+                    messages = trim_route_request_messages(
+                        candidate_url, candidate_model, messages,
+                        last_user=last_user, context_length=context_budget or 0,
+                        max_tokens=requested_output_tokens,
+                        client_runtime_context=options.get('client_runtime_context'),
+                        route_context_lengths=route_context_lengths,
+                        get_setting=get_setting, estimate_tokens=estimate_tokens,
+                        message_text=message_content_text,
+                        tool_schema_tokens=estimate_tool_schema_tokens(offered_transport),
+                        context_notes_tokens=estimate_tokens(context_notes) if context_notes else 0,
+                    )
+                except ContextWindowTooSmallForToolsError as exc:
+                    if schema_compacted or tier2_applied:
+                        raise ContextWindowTooSmallForToolsError(
+                            model=exc.model,
+                            context_length=exc.context_length,
+                            tool_schema_tokens=exc.tool_schema_tokens,
+                            available_for_messages=exc.available_for_messages,
+                            compaction_applied=schema_compacted,
+                            progressive_disclosure_applied=tier2_applied,
+                        ) from exc
+                    raise
             if context_notes:
                 # Add scoped context before the direct turn, leaving the
                 # native assistant/tool exchange contiguous.
@@ -1479,12 +1511,13 @@ async def stream_execution(options, profile):
                     route_fallbacks = options.get('fallbacks')
                     route_descriptors = options.get('candidate_route_descriptors')
                 sent_messages = {}
+                round_tier2_by_candidate.clear()
                 round_tools = None if recovering_answer else transport_schemas
                 if defer_context and route_fallbacks:
                     # The owned provider round invokes this for each selected
                     # route, always from the same untrimmed invocation history.
                     def candidate_request(index, url, model, _headers):
-                        prepared = prepare_provider_request(url, model, history)
+                        prepared = prepare_provider_request(url, model, history, candidate_index=index)
                         sent_messages[index] = prepared['messages']
                         return prepared
 
@@ -1492,7 +1525,7 @@ async def stream_execution(options, profile):
                     provider_messages = history
                     output_tokens = requested_output_tokens
                 else:
-                    request = prepare_provider_request(route_url, route_model, history)
+                    request = prepare_provider_request(route_url, route_model, history, candidate_index=0)
                     provider_messages = request['messages']
                     output_tokens = request['kwargs']['max_tokens']
                     round_tools = request['kwargs'].get('tools', round_tools)
@@ -1592,10 +1625,30 @@ async def stream_execution(options, profile):
                         raise RunValidationError('Spec direct answer contained no visible text')
                     yield event({'delta': answer})
                     break
+                round_tier2_active = bool(round_tier2_by_candidate.get(fallback_index, False))
+                from src.agent_runtime.tool_schema_budget import (
+                    CORE_TOOL_NAMES,
+                    MAX_ACTIVATED_TOOLS,
+                    SEARCH_TOOLS_NAME,
+                    SEARCH_TOOLS_SCHEMA,
+                    search_authorized_tools,
+                )
+                validation_schemas = (
+                    [*round_schemas, SEARCH_TOOLS_SCHEMA]
+                    if round_tier2_active and not any(
+                        s.get('function', {}).get('name') == SEARCH_TOOLS_NAME for s in round_schemas
+                    )
+                    else round_schemas
+                )
+                validation_external = (
+                    frozenset(external) | {SEARCH_TOOLS_NAME}
+                    if round_tier2_active and SEARCH_TOOLS_NAME not in external
+                    else frozenset(external)
+                )
                 try:
-                    batch = validate_batch(result, round_schemas, state.dispatched_ids,
+                    batch = validate_batch(result, validation_schemas, state.dispatched_ids,
                                            note_body_required=note_body_required,
-                                           external_names=frozenset(external),
+                                           external_names=validation_external,
                                            required_read=getattr(contract, 'required_read_operation', None),
                                            round_number=state.rounds, denial_inventory=denial_inventory,
                                            denial_authority=effective_authority.restrict(
@@ -1714,6 +1767,57 @@ async def stream_execution(options, profile):
                 provider_route = answering_route or (route_url, route_model)
                 for index, ((call, block), operation_key) in enumerate(zip(batch, operation_keys, strict=True)):
                     run = _OperationRun(call, block, operation_key)
+                    if (
+                        block.tool_type == SEARCH_TOOLS_NAME
+                        and round_tier2_active
+                        and SEARCH_TOOLS_NAME not in external
+                    ):
+                        call_id = call['id']
+                        state.tool_calls += 1
+                        if result.native_seen:
+                            state.dispatched_ids.add(call_id)
+                        yield event({'type': 'tool_start', 'tool': block.tool_type,
+                                     'command': block.content, 'full_command': block.content,
+                                     'round': state.rounds, 'call_id': call_id, 'tool_call_id': call_id})
+                        parsed_args = json.loads(call['arguments'])
+                        query = str(parsed_args.get('query') or '')
+                        limit = parsed_args.get('limit', 5)
+                        matches = search_authorized_tools(round_schemas, query, limit=limit)
+                        newly_activated = []
+                        for match in matches:
+                            matched_name = match.get('name')
+                            if (
+                                isinstance(matched_name, str)
+                                and matched_name not in CORE_TOOL_NAMES
+                                and matched_name not in activated_tools
+                                and len(activated_tools) < MAX_ACTIVATED_TOOLS
+                            ):
+                                activated_tools.add(matched_name)
+                                newly_activated.append(matched_name)
+                        output = {
+                            'query': query,
+                            'matches': matches,
+                            'activated': newly_activated,
+                        }
+                        text = json.dumps(output, ensure_ascii=False, separators=(',', ':'))
+                        run.succeeded = True
+                        run.output = output
+                        run.text = text
+                        run.record = {'tool_name': block.tool_type, 'content': block.content, 'result': output}
+                        state.tool_events.append(_build_tool_event(
+                            block, f'search_tools({query})', output, text,
+                            round_num=state.rounds, execution_path='meta_search_tools',
+                            operation_outcome={'execution_attempted': True, 'operation_succeeded': True},
+                            screenshot=None,
+                            provenance=_observation_provenance(effective_authority, block, output, text),
+                        ))
+                        yield event({'type': 'tool_output', **output, 'tool': block.tool_type,
+                                     'output': text, 'desc': f'search_tools({query})',
+                                     'round': state.rounds, 'call_id': call_id, 'tool_call_id': call_id,
+                                     'execution_path': 'meta_search_tools',
+                                     'execution_attempted': True, 'operation_succeeded': True})
+                        runs.append(run)
+                        continue
                     settled = tuple(prior.entry() for prior in runs)
                     # Closing the turn must close the operation, which joins its tool task.
                     async with aclosing(run_operation(
