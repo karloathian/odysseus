@@ -22,10 +22,15 @@ import re
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from typing import Any, Optional, List, Dict
 
-from src.agent_runtime.canonical_errors import RunValidationError
+from src.agent_runtime.canonical_errors import (
+    ContextWindowTooSmallForToolsError,
+    RunValidationError,
+)
 from src.prompt_security import untrusted_context_message
 
 logger = logging.getLogger(__name__)
+
+MIN_MESSAGE_BUDGET_TOKENS = 1024
 
 
 def message_content_text(message: Mapping[str, Any]) -> str:
@@ -155,8 +160,8 @@ def trim_route_request_messages(
         # fallback budget is already a conservative message-only ceiling;
         # subtracting them from it can clamp the budget to 1 and wipe all
         # history and tool results.
-        schema_reserve = max(0, int(tool_schema_tokens)) if candidate_context > 0 else 0
-        notes_reserve = max(0, int(context_notes_tokens)) if candidate_context > 0 else 0
+        schema_reserve = max(0, int(tool_schema_tokens or 0)) if candidate_context > 0 else 0
+        notes_reserve = max(0, int(context_notes_tokens or 0)) if candidate_context > 0 else 0
         reserved_overhead = schema_reserve + notes_reserve
         if 0 < candidate_context <= 8192:
             # Small local servers often tokenize chat wrappers and tool
@@ -180,7 +185,32 @@ def trim_route_request_messages(
                     conservative = max(conservative, available)
             effective_budget = min(effective_budget, conservative)
             reserve_tokens = max(reserve_tokens, 1024)
-        effective_budget = max(1, effective_budget - reserved_overhead)
+        if candidate_context > 0 and reserved_overhead > 0:
+            from src.generation_budget import context_safety_margin, estimate_multimodal_image_tokens
+
+            available_for_messages = (
+                candidate_context
+                - max(0, int(max_tokens or 0))
+                - context_safety_margin(candidate_context)
+                - reserved_overhead
+                - estimate_multimodal_image_tokens(route_messages)
+            )
+            if available_for_messages < MIN_MESSAGE_BUDGET_TOKENS:
+                raise ContextWindowTooSmallForToolsError(
+                    model=candidate_model,
+                    context_length=candidate_context,
+                    tool_schema_tokens=schema_reserve,
+                    available_for_messages=available_for_messages,
+                )
+            if effective_budget - reserved_overhead < MIN_MESSAGE_BUDGET_TOKENS:
+                if budget_is_explicit:
+                    effective_budget = min(effective_budget, available_for_messages)
+                else:
+                    effective_budget = available_for_messages
+            else:
+                effective_budget = max(1, effective_budget - reserved_overhead)
+        else:
+            effective_budget = max(1, effective_budget - reserved_overhead)
         message_context = max(1, candidate_context - reserved_overhead) if candidate_context > 0 else 0
         trim_window, reserve_tokens = compute_trim_context_window(
             effective_budget,
@@ -269,6 +299,8 @@ def trim_route_request_messages(
                 reserve_tokens,
             )
         return _without_protection(trimmed_messages)
+    except ContextWindowTooSmallForToolsError:
+        raise
     except Exception as e:
         logger.warning(
             "[agent] Soft context trim skipped for route model=%s: %s",

@@ -131,6 +131,21 @@ class CandidateRound:
             message = _public_provider_failure_message(status)
             if payload.get('error') in ('Incomplete provider stream', llm_core.TRUNCATED_PROVIDER_ROUND):
                 message = payload['error']
+            elif payload.get('error_code') == 'context_window_too_small_for_tools':
+                from src.agent_runtime.canonical_errors import ContextWindowTooSmallForToolsError
+
+                if (
+                    isinstance(payload.get('model'), str)
+                    and type(payload.get('context_length')) is int
+                    and type(payload.get('tool_schema_tokens')) is int
+                    and type(payload.get('available_for_messages')) is int
+                ):
+                    message = str(ContextWindowTooSmallForToolsError(
+                        model=payload['model'],
+                        context_length=payload['context_length'],
+                        tool_schema_tokens=payload['tool_schema_tokens'],
+                        available_for_messages=payload['available_for_messages'],
+                    ))
             public = {'error': message, 'status': status}
             if isinstance(eligibility := payload.get('fallback_eligible'), bool):
                 public['fallback_eligible'] = eligibility
