@@ -268,3 +268,56 @@ def test_request_estimate_counts_retained_reasoning():
     msg = dict(role="assistant", content=None)
     assert estimate_tokens([{**msg, "reasoning_content": "chain " * 400}]) == (
         estimate_tokens([msg]) + estimate_text_tokens("chain " * 400))
+
+
+def test_unknown_context_does_not_collapse_when_tool_schema_exceeds_fallback_budget(
+    model_window, monkeypatch
+):
+    from src import context_compactor
+    from src.model_context import estimate_tokens
+
+    model_window(0)
+    windows = []
+    orig_trim = context_compactor.trim_for_context
+
+    def spy_trim(messages, window, reserve_tokens):
+        windows.append((window, reserve_tokens))
+        return orig_trim(messages, window, reserve_tokens=reserve_tokens)
+
+    monkeypatch.setattr(context_compactor, "trim_for_context", spy_trim)
+
+    messages = [
+        {"role": "system", "content": "sys", "_protected": True},
+        {"role": "user", "content": "prior question"},
+        {"role": "assistant", "content": "prior answer"},
+        {"role": "user", "content": "the question"},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "t1", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+        ]},
+        {"role": "tool", "tool_call_id": "t1", "content": "tool result payload"},
+    ]
+
+    result = trim_route_request_messages(
+        URL,
+        MODEL,
+        messages,
+        last_user="the question",
+        context_length=0,
+        max_tokens=1024,
+        client_runtime_context=None,
+        route_context_lengths={},
+        get_setting=lambda key, default=None: default,
+        estimate_tokens=estimate_tokens,
+        message_text=_text,
+        tool_schema_tokens=10000,
+    )
+
+    assert len(windows) == 1
+    trim_window, reserve_tokens = windows[0]
+    assert trim_window >= 6000
+    assert reserve_tokens == 1024
+    assert [m["role"] for m in result] == [
+        "system", "user", "assistant", "user", "assistant", "tool"
+    ]
+    assert result[1]["content"] == "prior question"
+    assert result[-1]["content"] == "tool result payload"

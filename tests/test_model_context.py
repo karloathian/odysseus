@@ -207,6 +207,17 @@ class TestLookupKnown:
     def test_gpt4_base(self):
         assert _lookup_known("gpt-4") == 8192
 
+    @pytest.mark.parametrize("model, expected", [
+        ("gemma4:26b-a4b", 262144),
+        ("gemma-4-27b", 262144),
+        ("gemma3:12b", 128000),
+        ("gemma-3-27b", 128000),
+        ("gemma2:9b", 8192),
+        ("gemma-2-9b", 8192),
+    ])
+    def test_gemma_hyphenated_and_ollama_aliases(self, model, expected):
+        assert _lookup_known(model) == expected
+
 
 class _FakeResp:
     def __init__(self, payload, ok=True):

@@ -169,9 +169,13 @@ def trim_route_request_messages(
                     conservative = max(conservative, available)
             effective_budget = min(effective_budget, conservative)
             reserve_tokens = max(reserve_tokens, 1024)
-        # Native schemas share the provider context with messages. Reserve
+        # Native schemas share a known provider context with messages. Reserve
         # their measured estimate before trimming optional conversation history.
-        schema_reserve = max(0, int(tool_schema_tokens))
+        # When the context window is unknown (candidate_context <= 0), the
+        # fallback budget is already a conservative message-only ceiling;
+        # subtracting native tool schemas from it can clamp the budget to 1 and
+        # wipe all history and tool results.
+        schema_reserve = max(0, int(tool_schema_tokens)) if candidate_context > 0 else 0
         effective_budget = max(1, effective_budget - schema_reserve)
         message_context = max(1, candidate_context - schema_reserve) if candidate_context > 0 else 0
         trim_window, reserve_tokens = compute_trim_context_window(
