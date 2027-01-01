@@ -1008,8 +1008,8 @@ async def stream_execution(options, profile):
                     route_context_lengths=route_context_lengths,
                     get_setting=get_setting, estimate_tokens=estimate_tokens,
                     message_text=message_content_text,
-                    tool_schema_tokens=estimate_tool_schema_tokens(offered_transport)
-                    + (estimate_tokens(context_notes) if context_notes else 0),
+                    tool_schema_tokens=estimate_tool_schema_tokens(offered_transport),
+                    context_notes_tokens=estimate_tokens(context_notes) if context_notes else 0,
                 )
             if context_notes:
                 # Add scoped context before the direct turn, leaving the
