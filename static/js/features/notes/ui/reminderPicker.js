@@ -10,7 +10,8 @@ export function createReminderPicker({
   _snapToRepeat,
   _tomorrowDate,
   bindMenuDismiss,
-  dismissOrRemove
+  dismissOrRemove,
+  portalZ = () => null
 }) {
   function _wireReminderPicker(form, { onChange } = {}) {
     // Reminder bell : opens dropdown menu
@@ -49,6 +50,9 @@ export function createReminderPicker({
       document.querySelectorAll('.note-reminder-menu').forEach(m => m.remove());
       const menu = document.createElement('div');
       menu.className = 'note-reminder-menu note-reminder-picker';
+      // Above the note window, whose z-index climbs with every bring-to-front.
+      const z = portalZ();
+      if (z) menu.style.zIndex = String(z);
       document.body.appendChild(menu);
 
       const presetItems = [
@@ -301,6 +305,8 @@ export function createReminderPicker({
         <span>Save</span>
       </button>
     `;
+      const z = portalZ();
+      if (z) menu.style.zIndex = String(z);
       document.body.appendChild(menu);
       // Position next to the bell button
       const anchor = remindBtn || form.querySelector('.note-form-reminder-tags');

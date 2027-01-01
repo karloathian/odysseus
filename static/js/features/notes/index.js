@@ -449,7 +449,8 @@ const reminderPicker = createReminderPicker({
   _snapToRepeat,
   _tomorrowDate,
   bindMenuDismiss,
-  dismissOrRemove
+  dismissOrRemove,
+  portalZ: () => topPortalZ()
 });
 const drawing = createDrawing({
   lifecycle,

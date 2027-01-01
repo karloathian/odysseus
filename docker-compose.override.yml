@@ -4,5 +4,15 @@
        build:
          context: .
          dockerfile: Dockerfile.bwrap
+       environment:
+         - ODYSSEUS_RESPECT_EXPLICIT_TEMPERATURE=1
        security_opt:
          - seccomp=unconfined
+     llama-cuda:
+       volumes:
+         - ./data/llama-presets.ini:/presets.ini:ro
+       command: >
+         --models-preset /presets.ini
+         --models-max 1
+         --host 0.0.0.0
+         --port 8080
