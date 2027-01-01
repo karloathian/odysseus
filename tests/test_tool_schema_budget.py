@@ -300,6 +300,8 @@ def _setup_canonical_engine_options(
     model_context_window: int,
     force_textual: bool = False,
     fallbacks=None,
+    schemas=None,
+    max_tokens: int | None = None,
 ):
     from src.turn_contract import resolve_full_inventory_contract
     from tests.test_canonical_execution_candidate import request
@@ -314,10 +316,12 @@ def _setup_canonical_engine_options(
         extra["fallbacks"] = fallbacks
         extra["fallback_statuses"] = {503}
         extra["fallback_on_empty"] = False
+    if max_tokens is not None:
+        extra["max_tokens"] = max_tokens
     options = request(security_admin, "main", **extra)
     options["max_rounds"] = 1
     options["turn_contract"] = resolve_full_inventory_contract(
-        schemas=_verbose_read_file_schema(),
+        schemas=schemas if schemas is not None else _verbose_read_file_schema(),
         policy=options["tool_policy"],
     )
     return options
@@ -431,11 +435,19 @@ async def test_canonical_engine_over_budget_native_compacts_before_trim_and_fit(
     from tests.test_canonical_execution_candidate import run
 
     state = _install_provider_and_spies(monkeypatch)
-    # Use a small context window so the verbose read_file schema exceeds 40%.
+    # Use a realistic small window (4096) with max_tokens=256 and a verbose
+    # read_file schema whose pre-compaction size exceeds 40% (>1638 tokens)
+    # while Tier 1 compaction leaves >= 1024 tokens available for messages.
+    schemas = _verbose_read_file_schema()
+    schemas[0]["function"]["description"] += "\n" + (
+        '  read_file(path="notes/archive/example-document.md", offset=1, limit=50)\n' * 80
+    )
     options = _setup_canonical_engine_options(
         security_admin,
         monkeypatch,
-        model_context_window=200,
+        model_context_window=4096,
+        max_tokens=256,
+        schemas=schemas,
     )
 
     await run(options)
