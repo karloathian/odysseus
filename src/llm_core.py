@@ -5800,12 +5800,27 @@ async def _stream_candidate_with_context_recovery(
 
 def _request_factory_error_chunk(error: Exception, status: Optional[int]) -> str:
     """Convert route-request preparation failures into a safe SSE error."""
+    from src.agent_runtime.canonical_errors import (
+        ContextWindowTooSmallForToolsError,
+        RunValidationError,
+    )
 
     wire_status = status if status is not None else 500
+    error_text = (
+        str(error)
+        if isinstance(error, RunValidationError)
+        else f"Model request preparation failed (HTTP {wire_status})"
+    )
     payload = {
-        "error": f"Model request preparation failed (HTTP {wire_status})",
+        "error": error_text,
         "status": wire_status,
     }
+    if isinstance(error, ContextWindowTooSmallForToolsError):
+        payload["error_code"] = error.error_code
+        payload["model"] = error.model
+        payload["context_length"] = error.context_length
+        payload["tool_schema_tokens"] = error.tool_schema_tokens
+        payload["available_for_messages"] = error.available_for_messages
     override = getattr(error, "fallback_eligible", None)
     if isinstance(override, bool):
         payload["fallback_eligible"] = override

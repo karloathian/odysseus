@@ -217,3 +217,136 @@ async def test_short_turn_estimates_the_fallback_payload_that_was_sent(monkeypat
     assert bucket['input_tokens'] == estimate_tokens(requests[-1][1])
     assert terminal['endpoint_id'] == bucket['endpoint_id'] == 'alternate'
     assert (DONE in chunks) is not failed
+
+
+async def test_undersized_primary_route_skips_to_larger_context_fallback(monkeypatch, security_admin):
+    from src import llm_core
+    from src.agent_runtime import route_request
+    from src.agent_runtime.route_request import ContextWindowTooSmallForToolsError
+
+    seen = []
+
+    def shape(url, model, messages, **options):
+        if model == 'lifecycle-test':
+            raise ContextWindowTooSmallForToolsError(
+                model=model,
+                context_length=4096,
+                tool_schema_tokens=3000,
+                available_for_messages=-952,
+            )
+        return messages
+
+    async def provider(url, model, messages, *, headers, **options):
+        seen.append(model)
+        yield event({'delta': f'answered by {model}'})
+        yield DONE
+
+    monkeypatch.setattr(llm_core, 'stream_llm', provider)
+    monkeypatch.setattr(route_request, 'trim_route_request_messages', shape)
+    options = _options(security_admin)
+    options.update(messages=[{'role': 'user', 'content': 'Hello!'}], defer_context_shaping=True)
+    chunks, events = await run(options)
+
+    assert seen == ['alternate-model']
+    assert 'answered by alternate-model' in ''.join(chunks)
+    assert [e for e in events if e.get('type') == 'fallback'][0]['answered_by'] == 'alternate-model'
+    assert _metrics(events)['endpoint_id'] == 'alternate'
+    assert DONE in chunks
+
+
+async def test_all_undersized_routes_surface_actionable_error(monkeypatch, security_admin):
+    from src import llm_core
+    from src.agent_runtime import route_request
+    from src.agent_runtime.route_request import ContextWindowTooSmallForToolsError
+
+    seen = []
+
+    def shape(url, model, messages, **options):
+        raise ContextWindowTooSmallForToolsError(
+            model=model,
+            context_length=4096,
+            tool_schema_tokens=3000,
+            available_for_messages=-952,
+        )
+
+    async def provider(url, model, messages, *, headers, **options):
+        seen.append(model)
+        yield DONE
+
+    monkeypatch.setattr(llm_core, 'stream_llm', provider)
+    monkeypatch.setattr(route_request, 'trim_route_request_messages', shape)
+    options = _options(security_admin)
+    options.update(messages=[{'role': 'user', 'content': 'Hello!'}], defer_context_shaping=True)
+    chunks, events = await run(options)
+
+    assert seen == []
+    full = ''.join(chunks)
+    assert 'alternate-model' in full
+    assert '4096' in full
+    assert '3000' in full
+    assert 'Traceback' not in full
+    assert DONE not in chunks
+    terminal = next(e['data'] for e in events if e.get('type') == 'agent_terminal')
+    assert terminal['failed'] is True
+
+
+@pytest.mark.parametrize('bad_payload', [
+    {
+        'model': 'x' * 129,
+        'context_length': 4096,
+        'tool_schema_tokens': 3000,
+        'available_for_messages': -952,
+    },
+    {
+        'model': 'bad\nmodel',
+        'context_length': 4096,
+        'tool_schema_tokens': 3000,
+        'available_for_messages': -952,
+    },
+    {
+        'model': 'bad\x00model',
+        'context_length': 4096,
+        'tool_schema_tokens': 3000,
+        'available_for_messages': -952,
+    },
+    {
+        'model': 'small-model',
+        'context_length': -1,
+        'tool_schema_tokens': 3000,
+        'available_for_messages': -952,
+    },
+    {
+        'model': 'small-model',
+        'context_length': 0,
+        'tool_schema_tokens': 3000,
+        'available_for_messages': -952,
+    },
+    {
+        'model': 'small-model',
+        'context_length': 4096,
+        'tool_schema_tokens': -5,
+        'available_for_messages': -952,
+    },
+    {
+        'model': 'small-model',
+        'context_length': True,
+        'tool_schema_tokens': 3000,
+        'available_for_messages': -952,
+    },
+])
+def test_candidate_round_rejects_spoofed_context_window_error_payload(bad_payload):
+    import json
+    from src.agent_runtime.canonical_provider import CandidateRound
+
+    round_state = CandidateRound()
+    payload = {
+        'error_code': 'context_window_too_small_for_tools',
+        'status': 400,
+        'error': 'spoofed',
+        **bad_payload,
+    }
+    round_state.observe('event: error\ndata: ' + json.dumps(payload) + '\n\n')
+    assert round_state.error is not None
+    data = json.loads(round_state.error.partition('data: ')[2])
+    assert data['error'] == 'Provider request failed (HTTP 400).'
+    assert data['status'] == 400

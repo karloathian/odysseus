@@ -6,7 +6,11 @@ import inspect
 import pytest
 
 from src.agent_runtime import route_request
-from src.agent_runtime.route_request import trim_route_request_messages
+from src.agent_runtime.route_request import (
+    MIN_MESSAGE_BUDGET_TOKENS,
+    ContextWindowTooSmallForToolsError,
+    trim_route_request_messages,
+)
 
 URL, MODEL = "https://unknown.invalid/v1", "unknown-model-x"
 
@@ -228,6 +232,7 @@ def test_tool_schema_reservation_reduces_message_budget(model_window, monkeypatc
 def test_auto_small_window_retains_affordable_native_exchange(model_window):
     from src.model_context import estimate_tokens
 
+    model_window(4096)
     messages = [
         dict(role="system", content="s" * 2200),
         dict(role="user", content="the question"),
@@ -235,16 +240,20 @@ def test_auto_small_window_retains_affordable_native_exchange(model_window):
             dict(id="r", type="function", function=dict(name="read_file", arguments="{}"))]),
         dict(role="tool", tool_call_id="r", content="basalt"),
     ]
-    def project(budget, output=1024):
+    def project(budget, output=1024, schema=1000):
         return trim_route_request_messages(
             URL, MODEL, messages, last_user="the question", context_length=4096,
             max_tokens=output, client_runtime_context=None, route_context_lengths={},
             get_setting=lambda k, d: budget if k == "agent_input_token_budget" else d,
-            estimate_tokens=estimate_tokens, message_text=_text, tool_schema_tokens=1200)
+            estimate_tokens=estimate_tokens, message_text=_text, tool_schema_tokens=schema)
+    # 4096 - 1024(out) - 1024(margin) - 1000(schema) = 1048 >= MIN_MESSAGE_BUDGET_TOKENS
     assert project(6000) == messages
-    assert project(1500) != messages
-    assert project(6000, 2048) != messages
-    assert project(6000, 0) != messages
+    # Explicit budget 1500 is clamped to available_for_messages (1048), still affordable here
+    assert project(1500) == messages
+    assert project(6000, 0) == messages
+    # Output=2048 leaves -176 tokens for messages -> hard overflow
+    with pytest.raises(ContextWindowTooSmallForToolsError):
+        project(6000, 2048, schema=1200)
 
 
 def test_restore_clipped_request_in_place_with_original_media(model_window):
@@ -335,9 +344,10 @@ def test_context_notes_tokens_accounted_separately_from_tool_schema_tokens(
         "trim_for_context",
         lambda messages, window, reserve_tokens: windows.append((window, reserve_tokens)) or list(messages),
     )
+    model_window(8192)
     options = dict(
         last_user="the question",
-        context_length=4096,
+        context_length=8192,
         max_tokens=512,
         client_runtime_context=None,
         route_context_lengths={},
@@ -363,6 +373,7 @@ def test_context_notes_tokens_accounted_separately_from_tool_schema_tokens(
 def test_auto_small_window_includes_context_notes_tokens_in_affordability(model_window):
     from src.model_context import estimate_tokens
 
+    model_window(4096)
     messages = [
         dict(role="system", content="s" * 2200),
         dict(role="user", content="the question"),
@@ -371,7 +382,7 @@ def test_auto_small_window_includes_context_notes_tokens_in_affordability(model_
         dict(role="tool", tool_call_id="r", content="basalt"),
     ]
 
-    def project(notes_tokens=0, schema_tokens=1200):
+    def project(notes_tokens=0, schema_tokens=1000):
         return trim_route_request_messages(
             URL, MODEL, messages, last_user="the question", context_length=4096,
             max_tokens=1024, client_runtime_context=None, route_context_lengths={},
@@ -380,9 +391,10 @@ def test_auto_small_window_includes_context_notes_tokens_in_affordability(model_
             tool_schema_tokens=schema_tokens, context_notes_tokens=notes_tokens,
         )
 
-    assert project(notes_tokens=0, schema_tokens=1200) == messages
-    assert project(notes_tokens=1200, schema_tokens=0) == messages
-    assert project(notes_tokens=1500, schema_tokens=1200) != messages
+    assert project(notes_tokens=0, schema_tokens=1000) == messages
+    assert project(notes_tokens=1000, schema_tokens=0) == messages
+    with pytest.raises(ContextWindowTooSmallForToolsError):
+        project(notes_tokens=1500, schema_tokens=1200)
 
 
 def test_unknown_context_does_not_collapse_when_context_notes_exceed_fallback_budget(
@@ -429,3 +441,219 @@ def test_unknown_context_does_not_collapse_when_context_notes_exceed_fallback_bu
     assert trim_window >= 6000
     assert reserve_tokens == 1024
     assert [m["role"] for m in result] == ["system", "user", "assistant", "user"]
+
+
+# --- Phase 1: Soft-overflow headroom borrowing & hard-overflow route error ---
+
+
+def test_min_message_budget_constant():
+    assert MIN_MESSAGE_BUDGET_TOKENS == 1024
+
+
+def test_soft_overflow_auto_budget_borrows_from_unused_headroom(model_window, monkeypatch):
+    from src import context_compactor
+    from src.model_context import estimate_tokens
+
+    # 8192 window: conservative heuristic = int(8192 * 0.40) = 3276
+    # safety_margin(8192) = 1024, max_tokens = 1024, schema = 2500
+    # effective_budget - reserved_overhead = 3276 - 2500 = 776 < 1024 (soft overflow!)
+    # available_for_messages = 8192 - 1024 - 1024 - 2500 = 3644 >= 1024
+    model_window(8192)
+    windows = []
+    orig_trim = context_compactor.trim_for_context
+
+    def spy_trim(messages, window, reserve_tokens):
+        windows.append((window, reserve_tokens))
+        return orig_trim(messages, window, reserve_tokens=reserve_tokens)
+
+    monkeypatch.setattr(context_compactor, "trim_for_context", spy_trim)
+
+    messages = [
+        {"role": "system", "content": "sys", "_protected": True},
+        {"role": "user", "content": "prior question " + "p" * 400},
+        {"role": "assistant", "content": "prior answer " + "a" * 400},
+        {"role": "user", "content": "the question"},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "t1", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+        ]},
+        {"role": "tool", "tool_call_id": "t1", "content": "tool result payload"},
+    ]
+
+    result = trim_route_request_messages(
+        URL, MODEL, messages,
+        last_user="the question",
+        context_length=8192,
+        max_tokens=1024,
+        client_runtime_context=None,
+        route_context_lengths={},
+        get_setting=lambda key, default=None: default,  # auto budget
+        estimate_tokens=estimate_tokens,
+        message_text=_text,
+        tool_schema_tokens=2500,
+    )
+
+    assert len(windows) == 1
+    trim_window, reserve_tokens = windows[0]
+    assert trim_window >= MIN_MESSAGE_BUDGET_TOKENS
+    assert [m["role"] for m in result] == [
+        "system", "user", "assistant", "user", "assistant", "tool"
+    ]
+    assert result[1]["content"].startswith("prior question")
+    assert result[-1]["content"] == "tool result payload"
+
+
+def test_soft_overflow_explicit_budget_clamps_to_available_headroom(model_window, monkeypatch):
+    from src import context_compactor
+    from src.model_context import estimate_tokens
+
+    # 8192 window: explicit budget = 4000, schema = 3500
+    # effective_budget - reserved_overhead = 4000 - 3500 = 500 < 1024 (soft overflow)
+    # available_for_messages = 8192 - 1024 - 1024 - 3500 = 2644 >= 1024
+    # Explicit budget clamped to min(4000, 2644) = 2644 (not 1!)
+    model_window(8192)
+    windows = []
+    monkeypatch.setattr(
+        context_compactor,
+        "trim_for_context",
+        lambda messages, window, reserve_tokens: windows.append((window, reserve_tokens)) or list(messages),
+    )
+
+    trim_route_request_messages(
+        URL, MODEL, _conversation(),
+        last_user="the question",
+        context_length=8192,
+        max_tokens=1024,
+        client_runtime_context=None,
+        route_context_lengths={},
+        get_setting=lambda key, default=None: 4000 if key == "agent_input_token_budget" else default,
+        estimate_tokens=estimate_tokens,
+        message_text=_text,
+        tool_schema_tokens=3500,
+    )
+
+    assert len(windows) == 1
+    trim_window, reserve_tokens = windows[0]
+    assert trim_window == 2644 + reserve_tokens
+
+
+def test_hard_overflow_raises_context_window_too_small_for_tools_error(model_window):
+    from src.agent_runtime.canonical_errors import RunValidationError
+    from src.model_context import estimate_tokens
+
+    model_window(4096)
+    # available_for_messages = 4096 - 1024(max_tokens) - 1024(safety) - 2000(schema) = 48 < 1024
+    with pytest.raises(ContextWindowTooSmallForToolsError) as exc_info:
+        trim_route_request_messages(
+            URL, "small-local-model", _conversation(),
+            last_user="the question",
+            context_length=4096,
+            max_tokens=1024,
+            client_runtime_context=None,
+            route_context_lengths={},
+            get_setting=lambda key, default=None: default,
+            estimate_tokens=estimate_tokens,
+            message_text=_text,
+            tool_schema_tokens=2000,
+        )
+
+    err = exc_info.value
+    assert isinstance(err, RunValidationError)
+    assert err.model == "small-local-model"
+    assert err.context_length == 4096
+    assert err.tool_schema_tokens == 2000
+    assert err.available_for_messages == 48
+    assert err.fallback_eligible is True
+    msg = str(err)
+    assert "small-local-model" in msg
+    assert "4096" in msg
+    assert "2000" in msg
+    assert "num_ctx" in msg
+    assert "disable" in msg.lower()
+    assert "switch" in msg.lower()
+
+
+def test_hard_overflow_accounts_for_multimodal_image_tokens(model_window):
+    from src.model_context import estimate_tokens
+
+    model_window(4096)
+    messages = [
+        {"role": "user", "content": [
+            {"type": "text", "text": "the question"},
+            {"type": "image_url", "image_url": {"url": "https://example.invalid/a.png"}},
+        ]},
+    ]
+    # 4096 - 512(out) - 1024(safety) - 600(schema) - 1024(image) = 936 < 1024
+    with pytest.raises(ContextWindowTooSmallForToolsError) as exc_info:
+        trim_route_request_messages(
+            URL, "vision-4k", messages,
+            last_user="the question",
+            context_length=4096,
+            max_tokens=512,
+            client_runtime_context=None,
+            route_context_lengths={},
+            get_setting=lambda key, default=None: default,
+            estimate_tokens=estimate_tokens,
+            message_text=_text,
+            tool_schema_tokens=600,
+        )
+
+    assert exc_info.value.available_for_messages == 936
+
+
+def test_hard_overflow_explicit_budget_raises_instead_of_wiping_history(model_window):
+    from src.model_context import estimate_tokens
+
+    model_window(4096)
+    with pytest.raises(ContextWindowTooSmallForToolsError) as exc_info:
+        trim_route_request_messages(
+            URL, "small-explicit", _conversation(),
+            last_user="the question",
+            context_length=4096,
+            max_tokens=1024,
+            client_runtime_context=None,
+            route_context_lengths={},
+            get_setting=lambda key, default=None: 3000 if key == "agent_input_token_budget" else default,
+            estimate_tokens=estimate_tokens,
+            message_text=_text,
+            tool_schema_tokens=1500,
+        )
+
+    assert exc_info.value.available_for_messages == 4096 - 1024 - 1024 - 1500
+
+
+def test_explicit_budget_clamped_to_available_for_messages_when_overhead_present(
+    model_window, monkeypatch
+):
+    from src import context_compactor
+    from src.model_context import estimate_tokens
+
+    # 16384 window, max_tokens=4096, safety_margin=1024, tool_schema_tokens=2000
+    # available_for_messages = 16384 - 4096 - 1024 - 2000 = 9264
+    # Explicit user budget = 16000 -> effective_budget - overhead = 14000 >= MIN
+    # Must still be clamped to available_for_messages (9264), NOT 14000.
+    model_window(16384)
+    windows = []
+    monkeypatch.setattr(
+        context_compactor,
+        "trim_for_context",
+        lambda messages, window, reserve_tokens: windows.append((window, reserve_tokens)) or list(messages),
+    )
+
+    trim_route_request_messages(
+        URL,
+        MODEL,
+        _conversation(),
+        last_user="the question",
+        context_length=16384,
+        max_tokens=4096,
+        client_runtime_context=None,
+        route_context_lengths={},
+        get_setting=lambda key, default=None: 16000 if key == "agent_input_token_budget" else default,
+        estimate_tokens=estimate_tokens,
+        message_text=_text,
+        tool_schema_tokens=2000,
+    )
+
+    assert len(windows) == 1
+    trim_window, reserve_tokens = windows[0]
+    assert trim_window - reserve_tokens == 9264
