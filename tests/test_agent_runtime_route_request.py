@@ -249,6 +249,7 @@ def test_auto_small_window_retains_affordable_native_exchange(model_window):
     # 4096 - 1024(out) - 1024(margin) - 1000(schema) = 1048 >= MIN_MESSAGE_BUDGET_TOKENS
     assert project(6000) == messages
     # Explicit budget 1500 is clamped to available_for_messages (1048), still affordable here
+    assert project(1500) == messages
     assert project(6000, 0) == messages
     # Output=2048 leaves -176 tokens for messages -> hard overflow
     with pytest.raises(ContextWindowTooSmallForToolsError):
@@ -618,3 +619,41 @@ def test_hard_overflow_explicit_budget_raises_instead_of_wiping_history(model_wi
         )
 
     assert exc_info.value.available_for_messages == 4096 - 1024 - 1024 - 1500
+
+
+def test_explicit_budget_clamped_to_available_for_messages_when_overhead_present(
+    model_window, monkeypatch
+):
+    from src import context_compactor
+    from src.model_context import estimate_tokens
+
+    # 16384 window, max_tokens=4096, safety_margin=1024, tool_schema_tokens=2000
+    # available_for_messages = 16384 - 4096 - 1024 - 2000 = 9264
+    # Explicit user budget = 16000 -> effective_budget - overhead = 14000 >= MIN
+    # Must still be clamped to available_for_messages (9264), NOT 14000.
+    model_window(16384)
+    windows = []
+    monkeypatch.setattr(
+        context_compactor,
+        "trim_for_context",
+        lambda messages, window, reserve_tokens: windows.append((window, reserve_tokens)) or list(messages),
+    )
+
+    trim_route_request_messages(
+        URL,
+        MODEL,
+        _conversation(),
+        last_user="the question",
+        context_length=16384,
+        max_tokens=4096,
+        client_runtime_context=None,
+        route_context_lengths={},
+        get_setting=lambda key, default=None: 16000 if key == "agent_input_token_budget" else default,
+        estimate_tokens=estimate_tokens,
+        message_text=_text,
+        tool_schema_tokens=2000,
+    )
+
+    assert len(windows) == 1
+    trim_window, reserve_tokens = windows[0]
+    assert trim_window - reserve_tokens == 9264

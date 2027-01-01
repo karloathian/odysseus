@@ -288,3 +288,65 @@ async def test_all_undersized_routes_surface_actionable_error(monkeypatch, secur
     assert DONE not in chunks
     terminal = next(e['data'] for e in events if e.get('type') == 'agent_terminal')
     assert terminal['failed'] is True
+
+
+@pytest.mark.parametrize('bad_payload', [
+    {
+        'model': 'x' * 129,
+        'context_length': 4096,
+        'tool_schema_tokens': 3000,
+        'available_for_messages': -952,
+    },
+    {
+        'model': 'bad\nmodel',
+        'context_length': 4096,
+        'tool_schema_tokens': 3000,
+        'available_for_messages': -952,
+    },
+    {
+        'model': 'bad\x00model',
+        'context_length': 4096,
+        'tool_schema_tokens': 3000,
+        'available_for_messages': -952,
+    },
+    {
+        'model': 'small-model',
+        'context_length': -1,
+        'tool_schema_tokens': 3000,
+        'available_for_messages': -952,
+    },
+    {
+        'model': 'small-model',
+        'context_length': 0,
+        'tool_schema_tokens': 3000,
+        'available_for_messages': -952,
+    },
+    {
+        'model': 'small-model',
+        'context_length': 4096,
+        'tool_schema_tokens': -5,
+        'available_for_messages': -952,
+    },
+    {
+        'model': 'small-model',
+        'context_length': True,
+        'tool_schema_tokens': 3000,
+        'available_for_messages': -952,
+    },
+])
+def test_candidate_round_rejects_spoofed_context_window_error_payload(bad_payload):
+    import json
+    from src.agent_runtime.canonical_provider import CandidateRound
+
+    round_state = CandidateRound()
+    payload = {
+        'error_code': 'context_window_too_small_for_tools',
+        'status': 400,
+        'error': 'spoofed',
+        **bad_payload,
+    }
+    round_state.observe('event: error\ndata: ' + json.dumps(payload) + '\n\n')
+    assert round_state.error is not None
+    data = json.loads(round_state.error.partition('data: ')[2])
+    assert data['error'] == 'Provider request failed (HTTP 400).'
+    assert data['status'] == 400

@@ -134,17 +134,27 @@ class CandidateRound:
             elif payload.get('error_code') == 'context_window_too_small_for_tools':
                 from src.agent_runtime.canonical_errors import ContextWindowTooSmallForToolsError
 
+                model_name = payload.get('model')
+                ctx_len = payload.get('context_length')
+                schema_tokens = payload.get('tool_schema_tokens')
+                avail_tokens = payload.get('available_for_messages')
                 if (
-                    isinstance(payload.get('model'), str)
-                    and type(payload.get('context_length')) is int
-                    and type(payload.get('tool_schema_tokens')) is int
-                    and type(payload.get('available_for_messages')) is int
+                    isinstance(model_name, str)
+                    and 0 < len(model_name) <= 128
+                    and bool(model_name.strip())
+                    and model_name.isprintable()
+                    and not any(ch in model_name for ch in ("'", '"', '\n', '\r', '\t'))
+                    and type(ctx_len) is int
+                    and ctx_len > 0
+                    and type(schema_tokens) is int
+                    and schema_tokens >= 0
+                    and type(avail_tokens) is int
                 ):
                     message = str(ContextWindowTooSmallForToolsError(
-                        model=payload['model'],
-                        context_length=payload['context_length'],
-                        tool_schema_tokens=payload['tool_schema_tokens'],
-                        available_for_messages=payload['available_for_messages'],
+                        model=model_name,
+                        context_length=ctx_len,
+                        tool_schema_tokens=schema_tokens,
+                        available_for_messages=avail_tokens,
                     ))
             public = {'error': message, 'status': status}
             if isinstance(eligibility := payload.get('fallback_eligible'), bool):

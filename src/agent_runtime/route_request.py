@@ -208,7 +208,7 @@ def trim_route_request_messages(
                 else:
                     effective_budget = available_for_messages
             else:
-                effective_budget = max(1, effective_budget - reserved_overhead)
+                effective_budget = max(1, min(effective_budget - reserved_overhead, available_for_messages))
         else:
             effective_budget = max(1, effective_budget - reserved_overhead)
         message_context = max(1, candidate_context - reserved_overhead) if candidate_context > 0 else 0
